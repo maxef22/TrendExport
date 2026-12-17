@@ -1,0 +1,847 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<title>TrendExport</title>
+<style>
+  :root { --bg: #000; --card: #2b2b2b; --line: #3c3c3c; --text: #d8d8d8; --muted: #9a9a9a; --accent: #7fb6ec; }
+  html, body { background: var(--bg); }
+  body { font: 13px/1.45 "Segoe UI", Arial, sans-serif; margin: 0; padding: 16px 20px 40px; color: var(--text); background: var(--bg); }
+  body.embed { padding: 6px 8px 12px; }
+  body.embed > h1, body.embed .sub { display: none; }
+  h1 { font-size: 18px; margin: 0 0 4px; color: #eee; }
+  .sub { color: #8f8f8f; margin-bottom: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; margin-bottom: 12px; }
+  .card h2 { font-size: 14px; margin: 0 0 10px; color: #e8e8e8; }
+  .card.collapsible > h2 { cursor: pointer; user-select: none; }
+  .card.collapsible > h2:hover { color: #fff; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; }
+  .fld { display: flex; flex-direction: column; gap: 3px; }
+  .fld label { font-size: 11px; color: #a0a0a0; }
+  input[type=text], input[type=number], input[type=date], input[type=datetime-local], input[type=password], select {
+    padding: 5px 7px; border: 1px solid #4a4a4a; border-radius: 4px; font: inherit; min-width: 120px;
+    background: #181818; color: #e4e4e4;
+  }
+  input[type=checkbox] { accent-color: #4a86c5; }
+  input.wide { min-width: 340px; }
+  button { padding: 6px 14px; border: 1px solid #3f6ea0; background: #2d5a86; color: #eaf2fb; border-radius: 4px; font: inherit; cursor: pointer; }
+  button:hover { background: #356899; }
+  button.secondary { background: #1e1e1e; color: #9cc4ec; }
+  button.secondary:hover { background: #2a2a2a; }
+  button.danger { background: #1e1e1e; color: #e58c8c; border-color: #7c4040; }
+  button:disabled { opacity: .5; cursor: default; }
+  .badge { display: inline-block; padding: 1px 8px; border-radius: 10px; background: #1f2b38; color: #9cc4ec; font-size: 11px; }
+  .badge.run { background: #3a3115; color: #e6c36a; }
+  .badge.done { background: #1c3524; color: #8fd3a0; }
+  .badge.error, .badge.cancelled { background: #3c1f1f; color: #e79a9a; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th, td { border-bottom: 1px solid #383838; padding: 4px 6px; text-align: right; white-space: nowrap; }
+  th { background: #232323; text-align: right; font-weight: 600; color: #bdbdbd; }
+  td.l, th.l { text-align: left; }
+  tr.bad td { background: #3a2020; }
+  tr.limit td { background: #35311b; }
+  .muted { color: #8f8f8f; }
+  .list { max-height: 190px; overflow: auto; border: 1px solid #3a3a3a; border-radius: 4px; padding: 4px; margin-top: 8px; background: #202020; }
+  .list div { padding: 3px 6px; cursor: pointer; border-radius: 3px; }
+  .list div:hover { background: #303030; }
+  .tree-wrap { display: flex; gap: 10px; margin-top: 4px; }
+  .tree-col { flex: 1; min-width: 0; }
+  .tree-col .list { max-height: 300px; }
+  .tree-title { font-size: 11px; color: #999; margin-top: 10px; }
+  .mini { padding: 1px 7px; font-size: 11px; border: 1px solid #4a5a6e; border-radius: 3px; color: #a8c8ea; background: #1c1c1c; text-decoration: none; display: inline-block; cursor: pointer; }
+  .mini:hover { background: #262626; }
+  .nowrap { white-space: nowrap; }
+  .sortable { cursor: pointer; user-select: none; }
+  .sortable:hover { color: #fff; }
+  .sortmark { font-size: 10px; color: #9cc4ec; }
+  #selTable td.l { white-space: normal; word-break: break-all; vertical-align: top; max-width: 380px; }
+  .archlog { max-height: 220px; overflow: auto; background: #0f1a2b; color: #cfe3ff; padding: 8px; border-radius: 4px; font: 11px/1.4 Consolas, monospace; white-space: pre-wrap; margin-top: 8px; }
+  .hint { font-size: 12px; color: #9a9a9a; }
+  code { background: #1c1c1c; padding: 1px 4px; border-radius: 3px; color: #cfe3ff; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+
+<h1>TrendExport <span class="badge" id="ver">v__VERSION__</span></h1>
+<div class="sub">
+  Читает тренд окнами и пишет по окну: время вызова, время прокрутки, число сэмплов, дыры, ошибки, heap.
+  Сервер: <span id="heap" class="badge">—</span>
+  <span id="nav" style="margin-left:12px"></span>
+</div>
+
+<div id="viewMain">
+<div class="card collapsible" id="card1">
+  <h2 onclick="toggleCard1()">1. Тренд <span id="card1arrow" class="muted">▾</span></h2>
+  <div id="card1body">
+  <div class="row">
+    <div class="fld">
+      <label>id / имя (DBID:…, путь или display name)</label>
+      <input type="text" id="trend" class="wide" placeholder="DBID:1:2176071:hws">
+    </div>
+    <div class="fld">
+      <label>глубина поиска по имени</label>
+      <input type="number" id="depth" value="4" min="1" max="12" style="min-width:80px">
+    </div>
+    <button class="secondary" onclick="findTrends()">Найти по имени</button>
+  </div>
+
+  <div class="row" style="margin-top:10px; align-items:center">
+    <button class="secondary" onclick="treeUp()">⬆ Вверх</button>
+    <span id="crumb" class="muted">загрузка дерева…</span>
+    <span style="flex:1"></span>
+    <button class="secondary" onclick="loadSubtree()">Тренды в ветке</button>
+  </div>
+
+  <div class="tree-wrap">
+    <div class="tree-col">
+      <div class="tree-title">Узлы <span id="nodeCount" class="muted"></span></div>
+      <div class="list" id="nodes"><span class="muted">…</span></div>
+    </div>
+    <div class="tree-col">
+      <div class="tree-title">Тренды <span id="trendCount" class="muted"></span> <span id="trendDiag" class="muted" style="font-size:10px;font-weight:normal"></span>
+        <input type="text" id="trendMask" placeholder="маска: *in1*, v3*" title="* — любая последовательность, ? — один символ; без них — «содержит»"
+               oninput="renderTrends()" style="min-width:150px; padding:2px 6px; margin-left:8px">
+      </div>
+      <div class="list" id="list"><span class="muted">Выберите узел и нажмите «Тренды в ветке» — клик по тренду подставит id.</span></div>
+    </div>
+  </div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>2. Выбранные тренды <span id="selCount" class="muted"></span></h2>
+  <div class="row" style="margin-top:10px">
+    <div class="fld">
+      <label>CSV: последние, дней (0 — весь тренд)</label>
+      <input type="number" id="csvDays" value="30" min="0" style="min-width:110px">
+    </div>
+    <div class="fld">
+      <label>…или с (дата)</label>
+      <input type="date" id="csvFrom" style="min-width:130px">
+    </div>
+    <div class="fld">
+      <label>по (дата, включительно)</label>
+      <input type="date" id="csvTo" style="min-width:130px">
+    </div>
+    <div class="fld">
+      <label>CSV: время</label>
+      <select id="csvTime">
+        <option value="epoch" selected>epoch ms — 1794813142000 (компактнее)</option>
+        <option value="iso">ISO — 2026-11-16T07:12:22Z</option>
+        <option value="both">оба столбца</option>
+      </select>
+    </div>
+    <label class="hint" style="display:flex;gap:4px;align-items:center;margin-bottom:20px">
+      <input type="checkbox" id="csvGzip" checked> сжать в .csv.gz
+    </label>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <div class="fld">
+      <label>фильтр значений (аналоговые)</label>
+      <select id="csvVMode">
+        <option value="all">все значения</option>
+        <option value="out">вне диапазона — только экстремумы</option>
+        <option value="in">внутри диапазона</option>
+      </select>
+    </div>
+    <div class="fld">
+      <label>мин</label>
+      <input type="number" step="any" id="csvVMin" style="min-width:110px" placeholder="не важно">
+    </div>
+    <div class="fld">
+      <label>макс</label>
+      <input type="number" step="any" id="csvVMax" style="min-width:110px" placeholder="не важно">
+    </div>
+  </div>
+  <div style="max-height:260px; overflow:auto; margin-top:8px">
+    <table id="selTable">
+      <thead>
+      <tr>
+        <th class="l sortable" onclick="sortSelected('name')">имя <span class="sortmark" id="sort-name"></span></th>
+        <th class="l sortable" onclick="sortSelected('path')">путь <span class="sortmark" id="sort-path"></span></th>
+        <th class="l sortable" onclick="sortSelected('kind')">тип <span class="sortmark" id="sort-kind"></span></th>
+        <th class="sortable" onclick="sortSelected('samples')">сэмплов <span class="sortmark" id="sort-samples"></span></th>
+        <th class="l">id</th>
+        <th>вкл</th><th class="l">CSV</th><th></th>
+      </tr>
+      </thead>
+      <tbody id="selBody"><tr><td colspan="8" class="muted">пусто</td></tr></tbody>
+    </table>
+  </div>
+</div>
+</div>
+
+<div id="viewTest">
+<div class="card">
+  <h2>3. PostgreSQL и архив</h2>
+  <div class="row">
+    <div class="fld">
+      <label>JDBC URL</label>
+      <input type="text" id="pgUrl" class="wide" placeholder="jdbc:postgresql://host:5432/webctrl">
+    </div>
+    <div class="fld">
+      <label>пользователь</label>
+      <input type="text" id="pgUser" style="min-width:140px">
+    </div>
+    <div class="fld">
+      <label>пароль</label>
+      <input type="password" id="pgPass" style="min-width:140px" placeholder="пусто — не менять">
+    </div>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <div class="fld">
+      <label>хранить в архиве, дней (0 — всё)</label>
+      <input type="number" id="pgRetention" min="0" value="0" style="min-width:110px">
+    </div>
+    <span class="hint" style="margin-bottom:20px">Общее для всех трендов; окно чтения — всегда 24 часа.</span>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <button class="secondary" onclick="pgSave()">Сохранить</button>
+    <button class="secondary" onclick="pgTest()">Проверить соединение</button>
+    <button class="secondary" onclick="pgInit()">Создать схему</button>
+    <span id="pgState" class="hint"></span>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <button id="btnArchive" onclick="archiveStart()">Собрать сейчас</button>
+    <button class="danger" onclick="archiveStop()">Стоп</button>
+    <span class="hint">Читает включённые тренды из списка выше окнами по 24 часа (хранение — общее поле выше) и пишет в <code>trend_archive.sample</code>. Повторный запуск догружает только новое.</span>
+  </div>
+  <div id="archState" class="muted" style="margin-top:8px">архивация ещё не запускалась</div>
+  <pre id="archLog" class="archlog" style="display:none"></pre>
+</div>
+
+<div class="card">
+  <h2>4. Параметры замера</h2>
+  <div class="row">
+    <div class="fld">
+      <label>режим</label>
+      <select id="mode" onchange="modeChanged()">
+        <option value="offset">offset — одно окно на разной глубине</option>
+        <option value="scan">scan — окна подряд от from до to</option>
+        <option value="paged">paged — limitFromStart, страницами</option>
+      </select>
+    </div>
+    <div class="fld">
+      <label>from (для scan/paged)</label>
+      <input type="datetime-local" id="from">
+    </div>
+    <div class="fld">
+      <label>to</label>
+      <input type="datetime-local" id="to">
+    </div>
+    <div class="fld">
+      <label>окно, часов</label>
+      <input type="number" id="windowHours" value="24" min="1" max="168" style="min-width:90px">
+    </div>
+    <div class="fld">
+      <label>глубины, суток (offset)</label>
+      <input type="text" id="depths" value="0,1,7,30,90,180" style="min-width:170px">
+    </div>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <div class="fld">
+      <label>max сэмплов на окно</label>
+      <input type="number" id="maxSamples" value="200000" min="1000" step="1000" style="min-width:120px">
+    </div>
+    <div class="fld">
+      <label>страница (paged)</label>
+      <input type="number" id="pageLimit" value="50000" min="1000" step="1000" style="min-width:120px">
+    </div>
+    <div class="fld">
+      <label>порог heap, 0..1</label>
+      <input type="number" id="heapPct" value="0.70" min="0.3" max="0.9" step="0.05" style="min-width:90px">
+    </div>
+    <div class="fld">
+      <label>API</label>
+      <select id="useProcess">
+        <option value="1">process() — потоково</option>
+        <option value="0">getSamples() — итератор</option>
+      </select>
+    </div>
+    <div class="fld">
+      <label>field access</label>
+      <select id="fieldAccess">
+        <option value="0">выключен (быстрее)</option>
+        <option value="1">включен (свежее)</option>
+      </select>
+    </div>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <button id="btnStart" onclick="startRun()">Старт</button>
+    <button class="danger" onclick="stopRun()">Стоп</button>
+    <span class="hint">Первый опыт: <code>offset</code> с глубинами <code>0,1,7,30,90,180</code> — покажет, зависит ли стоимость от глубины.</span>
+  </div>
+</div>
+
+<div class="card">
+  <h2>5. Состояние</h2>
+  <div id="state" class="muted">замеров ещё не было</div>
+  <div id="files" style="margin-top:8px"></div>
+</div>
+
+<div class="card">
+  <h2>6. Окна</h2>
+  <div style="max-height:420px; overflow:auto">
+    <table id="winTable">
+      <thead>
+      <tr>
+        <th>#</th><th class="l">метка</th><th class="l">from (UTC)</th><th class="l">to (UTC)</th>
+        <th>call, мс</th><th>чтение, мс</th><th>сэмплов</th><th>дыр</th><th>ошибок</th>
+        <th>heap до</th><th>heap пик</th><th class="l">статус</th><th class="l">примечание</th>
+      </tr>
+      </thead>
+      <tbody id="winBody"><tr><td colspan="13" class="muted">пусто</td></tr></tbody>
+    </table>
+  </div>
+</div>
+</div>
+
+<script>
+var timer = null;
+
+function pad(n) { return n < 10 ? '0' + n : '' + n; }
+
+function localInput(d) {
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate())
+      + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
+// Запуск после того, как скрипт выполнен целиком: все счётчики и массивы уже объявлены.
+window.addEventListener('DOMContentLoaded', function init() {
+  var now = new Date();
+  var weekAgo = new Date(now.getTime() - 7 * 86400000);
+  document.getElementById('to').value = localInput(now);
+  document.getElementById('from').value = localInput(weekAgo);
+  modeChanged();
+
+  // Встраивание в графическую страницу WebCTRL: ?embed=1
+  var EMBED = /[?&]embed=1(&|$)/.test(window.location.search);
+  if (EMBED) { document.body.classList.add('embed'); }
+
+  // /test — страница тестирования (блоки 3–6), /page — главная (блоки 1–2)
+  var path = window.location.pathname.replace(/\/+$/, '');
+  var VIEW = /\/test$/.test(path) ? 'test' : 'main';
+  var nav = document.getElementById('nav');
+  if (nav) {
+    nav.innerHTML = (VIEW === 'test')
+        ? '<a href="page">← главная</a>'
+        : '<a href="test">страница тестирования →</a>';
+  }
+  document.getElementById('viewMain').style.display = (VIEW === 'main') ? '' : 'none';
+  document.getElementById('viewTest').style.display = (VIEW === 'test') ? '' : 'none';
+
+  // Блок 1 сворачиваемый; состояние запоминаем, в графике по умолчанию свёрнут.
+  var saved = null;
+  try { saved = localStorage.getItem('trendexport.card1'); } catch (e) {}
+  setCard1(saved === null ? !EMBED : saved === '1');
+
+  if (VIEW === 'main') {
+    loadNode('');
+    loadSelected();
+  } else {
+    loadPg();
+  }
+  refresh();
+  timer = setInterval(refresh, 2000);
+});
+
+function setCard1(open) {
+  document.getElementById('card1body').style.display = open ? '' : 'none';
+  document.getElementById('card1arrow').textContent = open ? '▾' : '▸';
+  try { localStorage.setItem('trendexport.card1', open ? '1' : '0'); } catch (e) {}
+}
+
+function toggleCard1() {
+  var body = document.getElementById('card1body');
+  setCard1(body.style.display === 'none');
+}
+
+function modeChanged() {
+  var m = document.getElementById('mode').value;
+  document.getElementById('from').disabled = (m === 'offset');
+  document.getElementById('to').disabled = (m === 'offset');
+}
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
+  });
+}
+
+function api(qs) {
+  return fetch('probe?' + qs, {cache: 'no-store'}).then(function (r) {
+    if (!r.ok) {
+      return r.text().then(function (t) {
+        throw new Error('HTTP ' + r.status + ': ' + String(t).slice(0, 300));
+      });
+    }
+    return r.json();
+  });
+}
+
+function refresh() {
+  api('action=status').then(function (d) {
+    document.getElementById('heap').textContent = d.run
+        ? ('heap ' + d.run.heapUsedMb + ' / ' + d.run.heapMaxMb + ' МБ')
+        : 'стенд свободен';
+    render(d);
+  }).catch(function () { /* сервер перезагружается — молча ждём */ });
+  api('action=archive-status').then(renderArchive).catch(function () {});
+}
+
+function render(d) {
+  var st = document.getElementById('state');
+  var files = document.getElementById('files');
+  var body = document.getElementById('winBody');
+
+  if (!d.run) {
+    st.innerHTML = '<span class="badge">idle</span> замеров ещё не было';
+    files.innerHTML = '';
+    body.innerHTML = '<tr><td colspan="13" class="muted">пусто</td></tr>';
+    return;
+  }
+
+  var r = d.run;
+  var cls = r.status === 'running' ? 'run' : (r.status === 'done' ? 'done' : r.status);
+  var html = '<span class="badge ' + cls + '">' + esc(r.status) + '</span> ';
+  html += '<b>' + esc(r.runId) + '</b> · режим ' + esc(r.mode) + ' · тренд ' + esc(r.trendPath || r.trend) + '<br>';
+  if (r.trendId) { html += 'id: <code>' + esc(r.trendId) + '</code> · '; }
+  if (r.trendInfo) { html += '<span class="muted">' + esc(r.trendInfo) + '</span><br>'; }
+  html += 'всего: сэмплов <b>' + r.totalSamples + '</b>, дыр ' + r.totalHoles
+      + ', ошибок ' + r.totalErrors + ', суммарно ' + r.totalMs + ' мс';
+  if (r.message) { html += '<br><span style="color:#8f1f1f">' + esc(r.message) + '</span>'; }
+  st.innerHTML = html;
+
+  var f = '';
+  if (r.dataFile) {
+    f += '<a href="probe?action=download&file=' + encodeURIComponent(r.dataFile) + '">' + esc(r.dataFile) + '</a> · ';
+  }
+  if (r.metricsFile) {
+    f += '<a href="probe?action=download&file=' + encodeURIComponent(r.metricsFile) + '">' + esc(r.metricsFile) + '</a>';
+  }
+  files.innerHTML = f;
+
+  var rows = [];
+  for (var i = r.windows.length - 1; i >= 0; i--) {
+    var w = r.windows[i];
+    var rowCls = w.status === 'error' ? 'bad' : (w.status === 'limit' ? 'limit' : '');
+    rows.push('<tr class="' + rowCls + '">'
+        + '<td>' + w.idx + '</td>'
+        + '<td class="l">' + esc(w.label) + '</td>'
+        + '<td class="l">' + esc(w.from.replace('T', ' ').replace('Z', '')) + '</td>'
+        + '<td class="l">' + esc(w.to.replace('T', ' ').replace('Z', '')) + '</td>'
+        + '<td>' + w.callMs + '</td>'
+        + '<td>' + w.streamMs + '</td>'
+        + '<td>' + w.samples + '</td>'
+        + '<td>' + w.holes + '</td>'
+        + '<td>' + w.errors + '</td>'
+        + '<td>' + w.heapBeforeMb + '</td>'
+        + '<td>' + w.heapPeakMb + '</td>'
+        + '<td class="l">' + esc(w.status) + '</td>'
+        + '<td class="l">' + esc(w.note) + '</td>'
+        + '</tr>');
+  }
+  body.innerHTML = rows.length ? rows.join('') : '<tr><td colspan="13" class="muted">пусто</td></tr>';
+}
+
+var trendsItems = [];
+var trendsTruncated = false;
+var trendsVisited = 0;
+var trendsSkipped = 0;
+var trendsResolveFailed = 0;
+
+function wildcardMatch(mask, s) {
+  var m = (mask || '').trim().toLowerCase();
+  if (!m) { return true; }
+  if (m.indexOf('*') < 0 && m.indexOf('?') < 0) { m = '*' + m + '*'; }
+  var rx = m.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
+  try {
+    return new RegExp('^' + rx + '$', 'i').test(String(s || '').toLowerCase());
+  } catch (e) {
+    return true;
+  }
+}
+
+function renderTrends() {
+  var mask = document.getElementById('trendMask').value;
+  var body = document.getElementById('list');
+  if (!trendsItems.length) {
+    document.getElementById('trendCount').textContent = '';
+    body.innerHTML = '<span class="muted">трендов не найдено</span>';
+    return;
+  }
+  var html = [];
+  for (var i = 0; i < trendsItems.length; i++) {
+    var it = trendsItems[i];
+    if (!wildcardMatch(mask, it.name) && !wildcardMatch(mask, it.path)) { continue; }
+    html.push('<div onclick="pick(\'' + esc(it.id).replace(/'/g, "\\'") + '\')">'
+        + esc(it.name) + ' <span class="muted">· ' + esc(it.type) + ' · ' + esc(it.samples) + ' сэмплов</span>'
+        + ' <button class="mini" onclick="event.stopPropagation();addSelected(\'' + esc(it.id).replace(/'/g, "\\'") + '\')">+ в выбранные</button><br>'
+        + '<span class="muted">' + esc(it.path) + '</span></div>');
+  }
+  document.getElementById('trendCount').textContent = html.length
+      + (trendsTruncated ? '+' : '') + ' шт.';
+  var tc = document.getElementById('trendCount');
+  if (tc) {
+    tc.title = 'осмотрено узлов: ' + trendsVisited
+        + (trendsSkipped ? ', ошибок обхода: ' + trendsSkipped : '')
+        + (trendsResolveFailed ? ', не разрешилось детей: ' + trendsResolveFailed : '');
+  }
+  var diag = document.getElementById('trendDiag');
+  if (diag) {
+    diag.textContent = '· в ветке трендов: ' + trendsVisited
+        + (trendsSkipped ? ', ошибок: ' + trendsSkipped : '')
+        + (trendsResolveFailed ? ', resolve: ' + trendsResolveFailed : '');
+  }
+  body.innerHTML = html.length
+      ? html.join('')
+      : '<span class="muted">по маске ничего не найдено</span>';
+}
+
+function findTrends() {
+  var q = document.getElementById('trend').value.trim();
+  var depth = document.getElementById('depth').value || 4;
+  var mask = document.getElementById('trendMask').value.trim();
+  trendsItems = [];
+  trendsTruncated = false;
+  document.getElementById('list').innerHTML = '<span class="muted">ищу…</span>';
+  api('action=list&query=' + encodeURIComponent(q) + '&depth=' + encodeURIComponent(depth)
+      + '&mask=' + encodeURIComponent(mask))
+      .then(function (d) {
+        if (d.error) {
+          document.getElementById('list').innerHTML = '<span class="muted">' + esc(d.error) + '</span>';
+          return;
+        }
+        trendsItems = d.items || [];
+        trendsTruncated = !!d.truncated;
+        trendsVisited = d.visited || 0;
+        trendsSkipped = d.skipped || 0;
+        trendsResolveFailed = d.resolveFailed || 0;
+        renderTrends();
+      })
+      .catch(function (e) {
+        document.getElementById('list').innerHTML = '<span class="muted">ошибка: ' + esc(e) + '</span>';
+      });
+}
+
+// ===== сканер дерева =====
+var curNode = {id: '', name: '', path: '', hasTrend: false};
+var curParentId = '';
+var nodeSeq = 0;
+var scanSeq = 0;
+
+function loadNode(id) {
+  var token = ++nodeSeq;
+  scanSeq++; // результаты незавершённого сканирования прежнего узла больше не нужны
+  curNode = {id: id || '', name: '', path: '', hasTrend: false};
+  trendsItems = [];
+  trendsTruncated = false;
+  document.getElementById('list').innerHTML = '<span class="muted">Узел выбран. Нажмите «Тренды в ветке».</span>';
+  document.getElementById('trendCount').textContent = '';
+  api('action=tree&node=' + encodeURIComponent(id || '')).then(function (d) {
+    if (token !== nodeSeq) {
+      return; // пришёл устаревший ответ
+    }
+    if (!d.ok) {
+      document.getElementById('crumb').textContent = d.error || 'ошибка';
+      return;
+    }
+    curNode = d.node;
+    curParentId = d.parentId || '';
+    document.getElementById('crumb').innerHTML =
+        '<b>' + esc(d.node.name) + '</b>'
+        + (d.node.path ? ' <span class="muted">· ' + esc(d.node.path) + '</span>' : '')
+        + (d.node.hasTrend ? ' <span class="badge">тренд</span>' : '');
+    document.getElementById('nodeCount').textContent =
+        d.children.length + (d.childrenTruncated ? '+' : '') + ' шт.';
+    var html = [];
+    for (var i = 0; i < d.children.length; i++) {
+      var c = d.children[i];
+      html.push('<div onclick="loadNode(\'' + esc(c.id).replace(/'/g, "\\'") + '\')">▸ ' + esc(c.name)
+          + (c.hasTrend ? ' <span class="badge">тренд</span>' : '') + '</div>');
+    }
+    document.getElementById('nodes').innerHTML = html.length
+        ? html.join('')
+        : '<span class="muted">дочерних узлов нет</span>';
+  }).catch(function (e) {
+    if (token !== nodeSeq) {
+      return;
+    }
+    document.getElementById('crumb').textContent = 'ошибка загрузки дерева: ' + e;
+    document.getElementById('nodes').innerHTML = '<span class="muted">не удалось загрузить узлы</span>';
+  });
+}
+
+function treeUp() {
+  if (curParentId) {
+    loadNode(curParentId);
+  }
+}
+
+function loadSubtree() {
+  var mask = document.getElementById('trendMask').value.trim();
+  var nodeId = curNode.id;
+  var token = ++scanSeq;
+  trendsItems = [];
+  trendsTruncated = false;
+  document.getElementById('list').innerHTML = '<span class="muted">сканирую…</span>';
+  api('action=trends&node=' + encodeURIComponent(nodeId) + '&depth=12'
+      + '&mask=' + encodeURIComponent(mask))
+      .then(function (d) {
+        if (token !== scanSeq || nodeId !== curNode.id) {
+          return; // узел уже другой или запущен новый скан
+        }
+        if (d.error) {
+          document.getElementById('list').innerHTML = '<span class="muted">' + esc(d.error) + '</span>';
+          return;
+        }
+        trendsItems = d.items || [];
+        trendsTruncated = !!d.truncated;
+        trendsVisited = d.visited || 0;
+        trendsSkipped = d.skipped || 0;
+        trendsResolveFailed = d.resolveFailed || 0;
+        renderTrends();
+      })
+      .catch(function (e) {
+        if (token !== scanSeq || nodeId !== curNode.id) {
+          return;
+        }
+        document.getElementById('list').innerHTML = '<span class="muted">ошибка: ' + esc(e) + '</span>';
+      });
+}
+
+function pick(id) {
+  document.getElementById('trend').value = id;
+}
+
+function exportCsv(id, source) {
+  var fromV = document.getElementById('csvFrom').value;
+  var toV = document.getElementById('csvTo').value;
+  var days = parseInt(document.getElementById('csvDays').value || '0', 10);
+  if (isNaN(days) || days < 0) { alert('дней должно быть >= 0'); return; }
+
+  var qs = 'probe?action=export-csv&source=' + source + '&id=' + encodeURIComponent(id);
+  var period;
+  if (fromV || toV) {
+    qs += '&days=0';
+    if (fromV) { qs += '&from=' + encodeURIComponent(fromV); }
+    if (toV) { qs += '&to=' + encodeURIComponent(toV); }
+    period = 'с ' + (fromV || 'начала') + ' по ' + (toV || 'сейчас');
+  } else {
+    qs += '&days=' + encodeURIComponent(days);
+    period = (days > 0) ? ('последние ' + days + ' дн.') : 'ВЕСЬ тренд';
+  }
+
+  var vmode = document.getElementById('csvVMode').value;
+  var vmin = document.getElementById('csvVMin').value.trim();
+  var vmax = document.getElementById('csvVMax').value.trim();
+  var vtext = 'все';
+  if (vmode !== 'all' && (vmin !== '' || vmax !== '')) {
+    qs += '&vmode=' + encodeURIComponent(vmode)
+        + '&vmin=' + encodeURIComponent(vmin)
+        + '&vmax=' + encodeURIComponent(vmax);
+    vtext = (vmode === 'out' ? 'вне' : 'внутри') + ' [' + (vmin || '-∞') + '; ' + (vmax || '+∞') + ']';
+  }
+
+  var gz = document.getElementById('csvGzip').checked ? 1 : 0;
+  var timeMode = document.getElementById('csvTime').value;
+  var srcName = source === 'archive' ? 'архив' : 'WebCTRL';
+  if (!confirm('Выгрузить CSV: ' + period + '; значения: ' + vtext
+      + '; источник: ' + srcName + '; время: ' + timeMode + '; gzip: ' + (gz ? 'да' : 'нет') + '?')) { return; }
+  window.location.href = qs + '&time=' + encodeURIComponent(timeMode) + '&gzip=' + gz;
+}
+
+// ===== список выбранных трендов =====
+var selItems = [];
+var selSortField = '';
+var selSortDir = 1;
+
+function sortSelected(field) {
+  if (selSortField === field) {
+    selSortDir = -selSortDir;
+  } else {
+    selSortField = field;
+    selSortDir = (field === 'samples') ? -1 : 1;
+  }
+  renderSelected(selItems);
+}
+
+function updateSortMarks() {
+  var fields = ['name', 'path', 'kind', 'samples'];
+  for (var i = 0; i < fields.length; i++) {
+    var el = document.getElementById('sort-' + fields[i]);
+    if (el) {
+      el.textContent = (selSortField === fields[i]) ? (selSortDir > 0 ? '▲' : '▼') : '';
+    }
+  }
+}
+
+function loadSelected() {
+  api('action=selected').then(function (d) {
+    if (d.ok) { renderSelected(d.items || []); }
+  }).catch(function () {});
+}
+
+function addSelected(id) {
+  if (!id || !id.trim()) { alert('сначала выберите тренд'); return; }
+  api('action=select&trend=' + encodeURIComponent(id.trim())).then(function (d) {
+    if (!d.ok) { alert(d.error || 'не удалось добавить'); return; }
+    renderSelected(d.items || []);
+  }).catch(function (e) { alert('ошибка: ' + e); });
+}
+
+function removeSelected(id) {
+  api('action=unselect&id=' + encodeURIComponent(id)).then(function (d) {
+    if (d.ok) { renderSelected(d.items || []); }
+  }).catch(function () {});
+}
+
+function renderSelected(items) {
+  selItems = items || [];
+  document.getElementById('selCount').textContent = selItems.length ? '(' + selItems.length + ')' : '';
+  updateSortMarks();
+  var body = document.getElementById('selBody');
+  if (!selItems.length) {
+    body.innerHTML = '<tr><td colspan="8" class="muted">пусто</td></tr>';
+    return;
+  }
+  var list = selItems.slice();
+  if (selSortField) {
+    list.sort(function (a, b) {
+      if (selSortField === 'samples') {
+        return ((Number(a.samples) || 0) - (Number(b.samples) || 0)) * selSortDir;
+      }
+      var x = String(a[selSortField] == null ? '' : a[selSortField]).toLowerCase();
+      var y = String(b[selSortField] == null ? '' : b[selSortField]).toLowerCase();
+      if (x < y) { return -selSortDir; }
+      if (x > y) { return selSortDir; }
+      return 0;
+    });
+  }
+  var rows = [];
+  for (var i = 0; i < list.length; i++) {
+    var t = list[i];
+    var idArg = esc(t.id).replace(/'/g, "\\'");
+    rows.push('<tr>'
+        + '<td class="l">' + esc(t.name) + '</td>'
+        + '<td class="l">' + esc(t.path) + '</td>'
+        + '<td class="l">' + esc(t.kind) + '</td>'
+        + '<td>' + t.samples + '</td>'
+        + '<td class="l"><code>' + esc(t.id) + '</code></td>'
+        + '<td><input type="checkbox" ' + (t.enabled ? 'checked' : '')
+        + ' onchange="updateSelected(\'' + idArg + '\',\'enabled\',this.checked?1:0)"></td>'
+        + '<td class="l nowrap"><button class="mini" title="из архива PostgreSQL за выбранный период" onclick="exportCsv(\'' + idArg + '\',\'archive\')">архив</button> '
+        + '<button class="mini" title="напрямую из WebCTRL за выбранный период" onclick="exportCsv(\'' + idArg + '\',\'webctrl\')">WCT</button></td>'
+        + '<td><button class="mini" onclick="removeSelected(\'' + idArg + '\')">убрать</button></td>'
+        + '</tr>');
+  }
+  body.innerHTML = rows.join('');
+}
+
+function updateSelected(id, field, value) {
+  api('action=selected-update&id=' + encodeURIComponent(id) + '&' + field + '=' + encodeURIComponent(value))
+      .then(function (d) {
+        if (d.ok) { renderSelected(d.items || []); }
+      }).catch(function (e) { alert('ошибка: ' + e); });
+}
+
+// ===== PostgreSQL и архив =====
+function loadPg() {
+  api('action=pg-get').then(function (d) {
+    if (!d.ok) { return; }
+    document.getElementById('pgUrl').value = d.url || '';
+    document.getElementById('pgUser').value = d.user || '';
+    document.getElementById('pgRetention').value = (d.retentionDays == null ? 0 : d.retentionDays);
+    document.getElementById('pgState').innerHTML = d.passwordSet ? 'пароль сохранён' : '';
+  }).catch(function () {});
+}
+
+function pgSave() {
+  var q = 'action=pg-save'
+      + '&url=' + encodeURIComponent(document.getElementById('pgUrl').value.trim())
+      + '&user=' + encodeURIComponent(document.getElementById('pgUser').value.trim())
+      + '&password=' + encodeURIComponent(document.getElementById('pgPass').value)
+      + '&retentionDays=' + encodeURIComponent(document.getElementById('pgRetention').value || 0);
+  api(q).then(function (d) {
+    document.getElementById('pgState').textContent = d.ok ? 'сохранено' : (d.error || 'ошибка');
+  }).catch(function (e) { document.getElementById('pgState').textContent = 'ошибка: ' + e; });
+}
+
+function pgTest() {
+  document.getElementById('pgState').textContent = 'проверяю…';
+  api('action=pg-test').then(function (d) {
+    document.getElementById('pgState').textContent = d.ok ? ('OK: ' + (d.version || '')) : ('ошибка: ' + (d.error || ''));
+  }).catch(function (e) { document.getElementById('pgState').textContent = 'ошибка: ' + e; });
+}
+
+function pgInit() {
+  document.getElementById('pgState').textContent = 'создаю схему…';
+  api('action=pg-init').then(function (d) {
+    document.getElementById('pgState').textContent = d.ok ? 'схема trend_archive готова' : ('ошибка: ' + (d.error || ''));
+  }).catch(function (e) { document.getElementById('pgState').textContent = 'ошибка: ' + e; });
+}
+
+function archiveStart() {
+  api('action=archive-start').then(function (d) {
+    if (!d.ok) { alert(d.error || 'не удалось запустить'); }
+    refresh();
+  });
+}
+
+function archiveStop() {
+  api('action=archive-stop').then(refresh);
+}
+
+function renderArchive(d) {
+  var st = document.getElementById('archState');
+  var log = document.getElementById('archLog');
+  if (!d.run) {
+    st.className = 'muted';
+    st.textContent = 'архивация ещё не запускалась';
+    log.style.display = 'none';
+    return;
+  }
+  var r = d.run;
+  var cls = r.status === 'running' ? 'run' : (r.status === 'done' ? 'done' : r.status);
+  var html = '<span class="badge ' + cls + '">' + esc(r.status) + '</span> ';
+  if (r.currentTrend) { html += 'сейчас: <b>' + esc(r.currentTrend) + '</b> · '; }
+  html += 'строк ' + r.totalRows + ', окон ' + r.totalWindows
+      + ', heap ' + r.heapUsedMb + '/' + r.heapMaxMb + ' МБ';
+  if (r.message) { html += '<br><span style="color:#8f1f1f">' + esc(r.message) + '</span>'; }
+  st.className = '';
+  st.innerHTML = html;
+  var lines = r.lines || [];
+  log.style.display = lines.length ? 'block' : 'none';
+  log.textContent = lines.join('\n');
+  log.scrollTop = log.scrollHeight;
+}
+
+function startRun() {
+  var q = 'action=start'
+      + '&trend=' + encodeURIComponent(document.getElementById('trend').value.trim())
+      + '&mode=' + encodeURIComponent(document.getElementById('mode').value)
+      + '&from=' + encodeURIComponent(document.getElementById('from').value)
+      + '&to=' + encodeURIComponent(document.getElementById('to').value)
+      + '&windowHours=' + encodeURIComponent(document.getElementById('windowHours').value)
+      + '&maxSamples=' + encodeURIComponent(document.getElementById('maxSamples').value)
+      + '&pageLimit=' + encodeURIComponent(document.getElementById('pageLimit').value)
+      + '&heapPct=' + encodeURIComponent(document.getElementById('heapPct').value)
+      + '&depths=' + encodeURIComponent(document.getElementById('depths').value)
+      + '&useProcess=' + encodeURIComponent(document.getElementById('useProcess').value)
+      + '&fieldAccess=' + encodeURIComponent(document.getElementById('fieldAccess').value);
+  api(q).then(function (d) {
+    if (!d.ok) { alert(d.error || 'не удалось запустить'); }
+    refresh();
+  });
+}
+
+function stopRun() {
+  api('action=stop').then(refresh);
+}
+</script>
+</body>
+</html>
