@@ -36,8 +36,9 @@ import java.util.Set;
  * Каталог целевых трендов, найденных в дереве WebCTRL. Это только структура
  * (площадка → KPI → *.EL.METERS → группа → счётчик → тренд), без чтения истории.
  *
- * Отбор: прямой потомок корня (площадка), у него потомок KPI, у KPI — *.EL.METERS;
- * во всём поддереве этого узла ищем тренды CONSUMPTION TOTAL FIELD (cons_total_field_tn).
+ * Отбор: прямой потомок корня (площадка), у него потомок KPI, у KPI — *.EL.METER
+ * (встречается и *.EL.METERS, и *.EL.METER); во всём поддереве этого узла ищем тренды
+ * CONSUMPTION TOTAL FIELD (cons_total_field_tn).
  * Служебные верхнеуровневые узлы и PUSHKINO LC пропускаются; группы E2000/E2100 — тоже.
  *
  * Файл: webapp_data/TrendExport/tree-catalog.txt; поля через табуляцию.
@@ -170,7 +171,8 @@ final class TreeCatalog {
                     }
 
                     for (Ref meterTypeRef : children(kpi)) {
-                        if (!meterTypeRef.name.trim().toUpperCase().endsWith(".EL.METERS")) {
+                        String mtName = meterTypeRef.name.trim().toUpperCase();
+                        if (!mtName.endsWith(".EL.METERS") && !mtName.endsWith(".EL.METER")) {
                             continue;
                         }
                         Location meterType = resolve(geo, meterTypeRef.id);
