@@ -110,6 +110,11 @@
       <div class="list" id="list"><span class="muted">Выберите узел и нажмите «Тренды в ветке» — клик по тренду подставит id.</span></div>
     </div>
   </div>
+  <div class="row" style="margin-top:10px; align-items:center">
+    <button class="secondary" id="btnCatalog" onclick="scanCatalog()">Собрать дерево KPI</button>
+    <span id="catalogState" class="muted"></span>
+  </div>
+  <pre id="catalogView" class="archlog" style="display:none"></pre>
   </div>
 </div>
 
@@ -343,6 +348,7 @@ window.addEventListener('DOMContentLoaded', function init() {
   if (VIEW === 'main') {
     loadNode('');
     loadSelected();
+    loadCatalog();
   } else {
     loadPg();
   }
@@ -581,6 +587,56 @@ function treeUp() {
   if (curParentId) {
     loadNode(curParentId);
   }
+}
+
+function loadCatalog() {
+  api('action=catalog').then(function (d) {
+    if (d && d.ok && !d.empty) {
+      renderCatalog(d);
+    } else {
+      document.getElementById('catalogState').textContent = 'дерево ещё не собрано';
+    }
+  }).catch(function () {});
+}
+
+function scanCatalog() {
+  var st = document.getElementById('catalogState');
+  var pre = document.getElementById('catalogView');
+  var btn = document.getElementById('btnCatalog');
+  st.textContent = 'сканирую дерево…';
+  pre.style.display = 'none';
+  if (btn) { btn.disabled = true; }
+  api('action=catalog-scan').then(function (d) {
+    if (btn) { btn.disabled = false; }
+    if (!d.ok) {
+      st.textContent = 'ошибка: ' + (d.error || 'не удалось');
+      return;
+    }
+    renderCatalog(d);
+  }).catch(function (e) {
+    if (btn) { btn.disabled = false; }
+    st.textContent = 'ошибка: ' + e;
+  });
+}
+
+function renderCatalog(d) {
+  var st = document.getElementById('catalogState');
+  var pre = document.getElementById('catalogView');
+  st.textContent = 'площадок ' + d.siteCount + ', групп ' + d.groupCount
+      + ', счётчиков ' + d.meterCount + ', трендов ' + d.trendCount;
+  var lines = [];
+  var sites = d.sites || [];
+  for (var i = 0; i < sites.length; i++) {
+    var s = sites[i];
+    lines.push(s.name + ' — ' + (s.groups || []).length + ' групп, ' + s.meters + ' счётчиков');
+    var gs = s.groups || [];
+    for (var j = 0; j < gs.length; j++) {
+      var g = gs[j];
+      lines.push('  ' + g.code + (g.label ? ' (' + g.label + ')' : '') + ': ' + g.meters);
+    }
+  }
+  pre.textContent = lines.join('\n');
+  pre.style.display = lines.length ? 'block' : 'none';
 }
 
 function loadSubtree() {

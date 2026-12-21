@@ -67,6 +67,12 @@ public class ProbeServlet extends HttpServlet {
                 case "trends":
                     trends(req, resp);
                     break;
+                case "catalog":
+                    catalog(resp);
+                    break;
+                case "catalog-scan":
+                    catalogScan(resp);
+                    break;
                 case "selected":
                     selected(resp);
                     break;
@@ -209,6 +215,17 @@ public class ProbeServlet extends HttpServlet {
         int limit = intParam(req, "limit", 500);
         SystemConnection conn = DirectAccess.getDirectAccess().getRootSystemConnection();
         writeJson(resp, TrendFinder.subtree(conn, node, depth, limit, trim(req.getParameter("mask"))));
+    }
+
+    /** Сохранённый каталог дерева (без повторного сканирования). */
+    private void catalog(HttpServletResponse resp) throws IOException {
+        writeJson(resp, TreeCatalog.toJson(TreeCatalog.load(outputDir())));
+    }
+
+    /** Пройти дерево WebCTRL и сохранить каталог целевых трендов; история не читается. */
+    private void catalogScan(HttpServletResponse resp) throws Exception {
+        SystemConnection conn = DirectAccess.getDirectAccess().getRootSystemConnection();
+        writeJson(resp, TreeCatalog.scan(conn, outputDir()));
     }
 
     // ======================= список выбранных трендов =======================
