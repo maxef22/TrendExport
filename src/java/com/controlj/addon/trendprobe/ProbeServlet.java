@@ -73,6 +73,9 @@ public class ProbeServlet extends HttpServlet {
                 case "catalog-scan":
                     catalogScan(resp);
                     break;
+                case "catalog-add":
+                    catalogAdd(resp);
+                    break;
                 case "selected":
                     selected(resp);
                     break;
@@ -105,6 +108,9 @@ public class ProbeServlet extends HttpServlet {
                     break;
                 case "archive-status":
                     archiveStatus(resp);
+                    break;
+                case "archive-migrate":
+                    archiveMigrate(resp);
                     break;
                 case "export-csv":
                     exportCsv(req, resp);
@@ -226,6 +232,17 @@ public class ProbeServlet extends HttpServlet {
     private void catalogScan(HttpServletResponse resp) throws Exception {
         SystemConnection conn = DirectAccess.getDirectAccess().getRootSystemConnection();
         writeJson(resp, TreeCatalog.scan(conn, outputDir()));
+    }
+
+    /** Добавить все тренды из сохранённого каталога в список выбранных. */
+    private void catalogAdd(HttpServletResponse resp) throws IOException {
+        TreeCatalog.Catalog cat = TreeCatalog.load(outputDir());
+        if (cat == null || cat.entries == null || cat.entries.isEmpty()) {
+            writeJson(resp, "{\"ok\":false,\"error\":\"каталог пуст — сначала «Собрать дерево KPI»\"}");
+            return;
+        }
+        java.util.List<SelectedStore.Entry> list = SelectedStore.addCatalog(outputDir(), cat.entries);
+        writeJson(resp, SelectedStore.toJson(list));
     }
 
     // ======================= список выбранных трендов =======================
@@ -356,20 +373,20 @@ public class ProbeServlet extends HttpServlet {
             w.print(TrendCsv.header(timeMode));
 
             StringBuilder sql = new StringBuilder(
-                    "SELECT ts, value, state, color FROM trend_archive.sample WHERE trend_id = ?");
+                    "SELECT hour, value FROM trend_archive.sample_hour WHERE trend_id = ? AND value IS NOT NULL");
             List<Object> binds = new ArrayList<Object>();
             binds.add(trendId);
             if (from > 0) {
-                sql.append(" AND ts >= ?");
+                sql.append(" AND hour >= ?");
                 binds.add(new java.sql.Timestamp(from));
             }
             if (to > 0) {
-                sql.append(" AND ts <= ?");
+                sql.append(" AND hour <= ?");
                 binds.add(new java.sql.Timestamp(to));
             }
             // По значениям SQL не фильтрует: архив хранит тренд полностью, фильтр применяется
             // только при формировании CSV (ниже, в Java), как и для источника WebCTRL.
-            sql.append(" ORDER BY ts");
+            sql.append(" ORDER BY hour");
             try (PreparedStatement ps = pg.prepareStatement(sql.toString(),
                     ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY)) {
                 ps.setFetchSize(5000);
@@ -390,19 +407,12 @@ public class ProbeServlet extends HttpServlet {
                     while (rs.next()) {
                         long ts = rs.getTimestamp(1).getTime();
                         String v;
-                        if ("Digital".equals(kind)) {
-                            v = rs.getBoolean(3) ? "1" : "0";
-                        } else if ("EquipmentColor".equals(kind)) {
-                            int col = rs.getInt(4);
-                            v = rs.wasNull() ? "" : Integer.toString(col);
-                        } else {
-                            double d = rs.getDouble(2);
-                            boolean isNull = rs.wasNull();
-                            if (filter.active() && (isNull || !filter.passes(d))) {
-                                continue;
-                            }
-                            v = isNull ? "" : Double.toString(d);
+                        double d = rs.getDouble(2);
+                        boolean isNull = rs.wasNull();
+                        if (filter.active() && (isNull || !filter.passes(d))) {
+                            continue;
                         }
+                        v = isNull ? "" : Double.toString(d);
                         if ("epoch".equals(timeMode)) {
                             w.print(ts);
                         } else if ("both".equals(timeMode)) {
@@ -732,6 +742,29 @@ public class ProbeServlet extends HttpServlet {
             return;
         }
         writeJson(resp, "{\"ok\":true,\"run\":" + job.toJson() + "}");
+    }
+
+    /** Однократная миграция старого сырого архива sample в почасовой sample_hour. */
+    private void archiveMigrate(HttpServletResponse resp) throws IOException {
+        ArchiveJob job = ArchiveJob.current();
+        if (job != null && job.isRunning()) {
+            writeJson(resp, "{\"ok\":false,\"error\":\"идёт сбор архива — дождитесь остановки\"}");
+            return;
+        }
+        ProbeJob probe = ProbeJob.current();
+        if (probe != null && probe.isRunning()) {
+            writeJson(resp, "{\"ok\":false,\"error\":\"идёт замер — дождитесь остановки\"}");
+            return;
+        }
+        PgConfig.Config c = PgConfig.load(outputDir());
+        try (Connection pg = DriverManager.getConnection(c.url, c.user, c.password)) {
+            pg.setAutoCommit(false);
+            ArchiveSchema.ensure(pg);
+            pg.commit();
+            writeJson(resp, ArchiveMigrate.migrate(pg));
+        } catch (Exception e) {
+            writeJson(resp, "{\"ok\":false,\"error\":" + Json.q(String.valueOf(e)) + "}");
+        }
     }
 
     // ======================= вспомогательное =======================

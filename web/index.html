@@ -112,6 +112,7 @@
   </div>
   <div class="row" style="margin-top:10px; align-items:center">
     <button class="secondary" id="btnCatalog" onclick="scanCatalog()">Собрать дерево KPI</button>
+    <button class="secondary" id="btnCatalogAdd" onclick="catalogAddAll()" disabled>Добавить все в выбранные</button>
     <span id="catalogState" class="muted"></span>
   </div>
   <pre id="catalogView" class="archlog" style="display:none"></pre>
@@ -214,8 +215,10 @@
   <div class="row" style="margin-top:12px">
     <button id="btnArchive" onclick="archiveStart()">Собрать сейчас</button>
     <button class="danger" onclick="archiveStop()">Стоп</button>
-    <span class="hint">Читает включённые тренды из списка выше окнами (размер окна подбирается сам) и пишет в <code>trend_archive.sample</code>. Повторный запуск догружает только новое.</span>
+    <button class="secondary" id="btnMigrate" onclick="archiveMigrate()">Старые данные → почасовые</button>
+    <span class="hint">Читает включённые тренды окнами и пишет почасовой ряд в <code>trend_archive.sample_hour</code> (только аналоговые, нарастающий итог). Повторный запуск догружает только новое.</span>
   </div>
+  <div id="migrateState" class="hint"></div>
   <div id="archState" class="muted" style="margin-top:8px">архивация ещё не запускалась</div>
   <pre id="archLog" class="archlog" style="display:none"></pre>
 </div>
@@ -595,6 +598,8 @@ function loadCatalog() {
       renderCatalog(d);
     } else {
       document.getElementById('catalogState').textContent = 'дерево ещё не собрано';
+      var add = document.getElementById('btnCatalogAdd');
+      if (add) { add.disabled = true; }
     }
   }).catch(function () {});
 }
@@ -622,6 +627,8 @@ function scanCatalog() {
 function renderCatalog(d) {
   var st = document.getElementById('catalogState');
   var pre = document.getElementById('catalogView');
+  var add = document.getElementById('btnCatalogAdd');
+  if (add) { add.disabled = false; }
   st.textContent = 'площадок ' + d.siteCount + ', групп ' + d.groupCount
       + ', счётчиков ' + d.meterCount + ', трендов ' + d.trendCount;
   var lines = [];
@@ -637,6 +644,27 @@ function renderCatalog(d) {
   }
   pre.textContent = lines.join('\n');
   pre.style.display = lines.length ? 'block' : 'none';
+}
+
+function catalogAddAll() {
+  var st = document.getElementById('catalogState');
+  var btn = document.getElementById('btnCatalogAdd');
+  if (!confirm('Добавить все тренды из каталога в «Выбранные»?')) { return; }
+  var prev = st.textContent;
+  st.textContent = 'добавляю…';
+  if (btn) { btn.disabled = true; }
+  api('action=catalog-add').then(function (d) {
+    if (btn) { btn.disabled = false; }
+    if (!d.ok) {
+      st.textContent = 'ошибка: ' + (d.error || 'не удалось добавить');
+      return;
+    }
+    renderSelected(d.items || []);
+    st.textContent = prev + ' · в выбранных: ' + ((d.items || []).length);
+  }).catch(function (e) {
+    if (btn) { btn.disabled = false; }
+    st.textContent = 'ошибка: ' + e;
+  });
 }
 
 function loadSubtree() {
@@ -787,7 +815,7 @@ function renderSelected(items) {
         + '<td class="l">' + esc(t.name) + '</td>'
         + '<td class="l">' + esc(t.path) + '</td>'
         + '<td class="l">' + esc(t.kind) + '</td>'
-        + '<td>' + t.samples + '</td>'
+        + '<td>' + (t.samples > 0 ? t.samples : '—') + '</td>'
         + '<td class="l"><code>' + esc(t.id) + '</code></td>'
         + '<td><input type="checkbox" ' + (t.enabled ? 'checked' : '')
         + ' onchange="updateSelected(\'' + idArg + '\',\'enabled\',this.checked?1:0)"></td>'
@@ -853,6 +881,33 @@ function archiveStop() {
   api('action=archive-stop').then(refresh);
 }
 
+function archiveMigrate() {
+  var st = document.getElementById('migrateState');
+  var btn = document.getElementById('btnMigrate');
+  if (!confirm('Перевести старые сырые данные в почасовые? После успешной миграции таблица sample будет удалена.')) {
+    return;
+  }
+  st.textContent = 'мигрирую…';
+  if (btn) { btn.disabled = true; }
+  api('action=archive-migrate').then(function (d) {
+    if (btn) { btn.disabled = false; }
+    if (!d.ok) {
+      st.textContent = 'ошибка: ' + (d.error || 'не удалось');
+      return;
+    }
+    if (d.message) {
+      st.textContent = d.message;
+      return;
+    }
+    st.textContent = 'миграция завершена: трендов ' + d.trends + ', часов ' + d.hourlyRows
+        + ', сырых строк ' + d.rawRows + (d.dropped ? '; таблица sample удалена' : '; таблица sample оставлена')
+        + (d.warning ? ' — ' + d.warning : '');
+  }).catch(function (e) {
+    if (btn) { btn.disabled = false; }
+    st.textContent = 'ошибка: ' + e;
+  });
+}
+
 function renderArchive(d) {
   var st = document.getElementById('archState');
   var log = document.getElementById('archLog');
@@ -866,7 +921,7 @@ function renderArchive(d) {
   var cls = r.status === 'running' ? 'run' : (r.status === 'done' ? 'done' : r.status);
   var html = '<span class="badge ' + cls + '">' + esc(r.status) + '</span> ';
   if (r.currentTrend) { html += 'сейчас: <b>' + esc(r.currentTrend) + '</b> · '; }
-  html += 'строк ' + r.totalRows + ', окон ' + r.totalWindows
+  html += 'сэмплов ' + r.totalRows + ', часов ' + (r.totalHours || 0) + ', окон ' + r.totalWindows
       + (r.plannedWindows ? '/' + r.plannedWindows : '')
       + ', heap ' + r.heapUsedMb + '/' + r.heapMaxMb + ' МБ';
   if (r.message) { html += '<br><span style="color:#8f1f1f">' + esc(r.message) + '</span>'; }

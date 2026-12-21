@@ -19,7 +19,9 @@ import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Список выбранных трендов. Хранится в файле рядом с результатами замеров
@@ -122,6 +124,49 @@ final class SelectedStore {
                 }
             }
             list.add(e);
+            save(dir, list);
+            return list;
+        }
+    }
+
+    /** Добавляет в выбранные все тренды из каталога дерева (уже имеющиеся не дублирует). */
+    static List<Entry> addCatalog(File dir, List<TreeCatalog.Entry> items) {
+        synchronized (LOCK) {
+            List<Entry> list = load(dir);
+            Map<String, Entry> byId = new HashMap<String, Entry>();
+            for (Entry x : list) {
+                byId.put(x.id, x);
+            }
+            long now = System.currentTimeMillis();
+            for (TreeCatalog.Entry c : items) {
+                if (c == null || c.trendId == null || c.trendId.isEmpty()) {
+                    continue;
+                }
+                Entry x = byId.get(c.trendId);
+                if (x == null) {
+                    x = new Entry();
+                    x.id = c.trendId;
+                    x.name = c.trendName == null ? "" : c.trendName;
+                    x.path = c.trendPath == null ? "" : c.trendPath;
+                    x.kind = "Analog";
+                    x.samples = 0L;
+                    x.addedAt = now;
+                    x.note = "";
+                    x.enabled = true;
+                    list.add(x);
+                    byId.put(x.id, x);
+                } else {
+                    if (x.name == null || x.name.isEmpty()) {
+                        x.name = c.trendName == null ? "" : c.trendName;
+                    }
+                    if (x.path == null || x.path.isEmpty()) {
+                        x.path = c.trendPath == null ? "" : c.trendPath;
+                    }
+                    if (x.kind == null || x.kind.isEmpty()) {
+                        x.kind = "Analog";
+                    }
+                }
+            }
             save(dir, list);
             return list;
         }

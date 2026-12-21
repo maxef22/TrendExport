@@ -9,22 +9,14 @@ import com.controlj.green.addonsupport.access.SystemConnection;
 import com.controlj.green.addonsupport.access.SystemTree;
 import com.controlj.green.addonsupport.access.Tree;
 import com.controlj.green.addonsupport.access.aspect.AnalogTrendSource;
-import com.controlj.green.addonsupport.access.aspect.DigitalTrendSource;
-import com.controlj.green.addonsupport.access.aspect.EquipmentColorTrendSource;
 import com.controlj.green.addonsupport.access.aspect.TrendSource;
 import com.controlj.green.addonsupport.access.trend.TrendAnalogSample;
 import com.controlj.green.addonsupport.access.trend.TrendData;
-import com.controlj.green.addonsupport.access.trend.TrendDigitalSample;
-import com.controlj.green.addonsupport.access.trend.TrendEquipmentColorSample;
 import com.controlj.green.addonsupport.access.trend.TrendProcessor;
 import com.controlj.green.addonsupport.access.trend.TrendRange;
 import com.controlj.green.addonsupport.access.trend.TrendRangeFactory;
-import org.postgresql.PGConnection;
-import org.postgresql.copy.CopyIn;
-import org.postgresql.copy.CopyManager;
 
 import java.io.File;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
@@ -32,19 +24,23 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
- * Сборщик архива: читает включённые тренды из selected-trends.txt окнами и пишет в PostgreSQL
- * (COPY в trend_archive.sample), храня водяной знак в trend_archive.sync_state.
+ * Сборщик почасового архива: читает включённые тренды (аналоговый нарастающий итог) окнами
+ * из WebCTRL и пишет в trend_archive.sample_hour. Сырые сэмплы в PostgreSQL не сохраняются.
+ * После чтения тренда ряд чистится и заполняется (HourlyCleaner).
  *
- * Память ограничена: в окно читается не больше windowHours данных, строки сразу уходят в COPY.
- * Водяной знак и строки коммитятся вместе после каждого окна — прерывание не теряет прогресс.
+ * Водяной знак синхронизации — в sync_state.last_ts: по нему повторный запуск понимает,
+ * какие сырые сэмплы ещё не читались. Каждое окно коммитится вместе с водяным знаком.
  */
 public final class ArchiveJob implements Runnable {
 
@@ -59,11 +55,6 @@ public final class ArchiveJob implements Runnable {
     /** Максимальная длительность окна: не даём редким трендам читать весь диапазон одним вызовом. */
     static final long MAX_WINDOW_MS = 31L * 24L * 3600_000L;
     private static final long DEFAULT_WINDOW_MS = WINDOW_HOURS * 3600_000L;
-
-    private static final String COPY_SQL =
-            "COPY trend_archive.sample (trend_id, ts, value, state, color, quality) FROM STDIN";
-    private static final DateTimeFormatter TS_FMT =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSSXXX").withZone(ZoneOffset.UTC);
 
     private static volatile ArchiveJob current;
 
@@ -94,22 +85,30 @@ public final class ArchiveJob implements Runnable {
     public volatile long startedAt = System.currentTimeMillis();
     public volatile long finishedAt;
     public volatile long totalRows;
+    public volatile long totalHours;
     public volatile long totalWindows;
     public volatile long plannedWindows;
     public volatile boolean cancel;
     public final List<String> lines = Collections.synchronizedList(new ArrayList<String>());
 
-    private CopyManager copyManager;
+    private final ZoneId zone = ZoneId.systemDefault();
     /** Общее хранение из pg.properties; 0 — всё. */
     private int retentionDays;
     /** Сбор остановлен из-за нехватки heap; повторный запуск продолжит с водяного знака. */
     private boolean paused;
+    private Map<String, TreeCatalog.Entry> catalogById = new HashMap<String, TreeCatalog.Entry>();
 
-    // состояние текущего окна
-    private long wTrendId;
-    private StringBuilder wSb;
-    private long wRows;
+    // состояние текущего окна: часовые корзины сырых сэмплов
+    private Map<Long, HourBucket> wHours;
+    private long wRawCount;
     private long wLastTs;
+
+    private static final class HourBucket {
+        long hour;
+        long lastTs;
+        double lastValue;
+        long samples;
+    }
 
     public ArchiveJob(File dataDir, double heapPct) {
         this.dataDir = dataDir;
@@ -155,7 +154,16 @@ public final class ArchiveJob implements Runnable {
                 pg.setAutoCommit(false);
                 ArchiveSchema.ensure(pg);
                 pg.commit();
-                copyManager = pg.unwrap(PGConnection.class).getCopyAPI();
+
+                catalogById.clear();
+                TreeCatalog.Catalog cat = TreeCatalog.load(dataDir);
+                if (cat != null && cat.entries != null) {
+                    for (TreeCatalog.Entry ce : cat.entries) {
+                        if (ce.trendId != null && !ce.trendId.isEmpty()) {
+                            catalogById.put(ce.trendId, ce);
+                        }
+                    }
+                }
 
                 List<SelectedStore.Entry> list = SelectedStore.list(dataDir);
                 int done = 0;
@@ -193,10 +201,11 @@ public final class ArchiveJob implements Runnable {
                 status = cancel ? "cancelled" : (paused ? "paused" : "done");
                 if (paused) {
                     message = "пауза: heap выше порога; запустите сбор снова — продолжит с водяного знака";
-                    note("пауза: прогресс сохранён, итого трендов " + done + ", строк " + totalRows
-                            + ", окон " + totalWindows);
+                    note("пауза: прогресс сохранён, итого трендов " + done + ", сэмплов " + totalRows
+                            + ", часов " + totalHours + ", окон " + totalWindows);
                 } else {
-                    note("итого: трендов " + done + ", строк " + totalRows + ", окон " + totalWindows);
+                    note("итого: трендов " + done + ", сэмплов " + totalRows
+                            + ", часов " + totalHours + ", окон " + totalWindows);
                 }
             }
         } catch (Throwable t) {
@@ -253,7 +262,13 @@ public final class ArchiveJob implements Runnable {
         Timestamp last = getLastTs(pg, trendId);
         long from = last != null ? last.getTime() + 1 : times[0];
         if (from > latest) {
-            note("  новых данных нет");
+            if (HourlyCleaner.hasPending(pg, trendId)) {
+                long h = HourlyCleaner.rebuild(pg, trendId);
+                totalHours += h;
+                note("  почасовой ряд досчитан: часов " + h);
+            } else {
+                note("  новых данных нет");
+            }
             return;
         }
 
@@ -285,7 +300,10 @@ public final class ArchiveJob implements Runnable {
             }
             long end = Math.min(cursor + window - 1, latest);
             long[] cnt = new long[1];
-            long lastTs = readWindow(conn, pg, trendId, e.id, cursor, end, cnt);
+            long lastTs = readWindow(conn, e.id, cursor, end, cnt);
+            if (lastTs == -2L) {
+                break; // отмена посреди чтения окна
+            }
             if (lastTs == -1L) {
                 long oldWindow = window;
                 window = Math.max(MIN_WINDOW_MS, window / 2);
@@ -301,13 +319,16 @@ public final class ArchiveJob implements Runnable {
                 updateWindow(pg, trendId, windowHours(window));
                 continue;
             }
+            if (cnt[0] > 0) {
+                flushHourly(pg, trendId);
+                if (lastTs > 0) {
+                    saveWatermark(pg, trendId, lastTs);
+                }
+            }
             rows += cnt[0];
             windows++;
             totalRows += cnt[0];
             totalWindows++;
-            if (lastTs > 0) {
-                saveWatermark(pg, trendId, lastTs);
-            }
             pg.commit();
             cursor = end + 1;
             if (cnt[0] > 0) {
@@ -323,14 +344,25 @@ public final class ArchiveJob implements Runnable {
             estWindows = windows + (int) Math.min(Integer.MAX_VALUE, rem);
             step = Math.max(1, estWindows / 10);
             if (windows % step == 0 && windows < estWindows) {
-                note("  окно " + windows + "/" + estWindows + ", строк " + rows);
+                note("  окно " + windows + "/" + estWindows + ", сэмплов " + rows);
             }
         }
-        if (retentionDays > 0) {
-            deleteOld(pg, trendId, retentionDays);
+        long hoursOut = 0L;
+        int[] cleanStats = new int[3];
+        if (!paused && !cancel) {
+            hoursOut = HourlyCleaner.rebuild(pg, trendId, cleanStats);
+            totalHours += hoursOut;
+            if (retentionDays > 0) {
+                deleteOld(pg, trendId, retentionDays);
+            }
         }
-        note(paused ? "  пауза: строк " + rows + ", окон " + windows
-                : "  готово: строк " + rows + ", окон " + windows);
+        if (!paused && !cancel) {
+            note("  чистка: заполнено " + cleanStats[0] + ", провалов " + cleanStats[1]
+                    + ", выбросов " + cleanStats[2]);
+        }
+        note(paused ? "  пауза: сэмплов " + rows + ", окон " + windows
+                : (cancel ? "  остановлено: сэмплов " + rows + ", окон " + windows
+                : "  готово: сэмплов " + rows + ", часов " + hoursOut + ", окон " + windows));
     }
 
     private static long estimateWindows(long fromMs, long latestMs, long windowMs) {
@@ -389,15 +421,15 @@ public final class ArchiveJob implements Runnable {
     }
 
     /**
-     * Читает окно из WebCTRL в память (текст для COPY), затем одним COPY отправляет в PostgreSQL.
-     * Возвращает ts последнего записанного сэмпла, 0 если данных не было,
-     * -1 если строк в окне больше MAX_WINDOW_ROWS (окно нужно перечитать меньшим).
+     * Читает окно из WebCTRL и раскладывает аналоговые сэмплы по часовым корзинам
+     * (в памяти; запись в PostgreSQL — после успешного чтения, flushHourly).
+     * Возвращает ts последнего сэмпла, 0 если данных не было, -1 если сэмплов больше
+     * MAX_WINDOW_ROWS (окно нужно перечитать меньшим), -2 если нажата отмена.
      */
-    private long readWindow(SystemConnection conn, Connection pg, long trendId, String lookup,
-                            long startMs, long endMs, long[] outSamples) throws Exception {
-        wTrendId = trendId;
-        wSb = new StringBuilder(1 << 16);
-        wRows = 0;
+    private long readWindow(SystemConnection conn, String lookup, long startMs, long endMs,
+                            long[] outSamples) throws Exception {
+        wHours = new TreeMap<Long, HourBucket>();
+        wRawCount = 0;
         wLastTs = 0;
 
         final long from = startMs;
@@ -412,36 +444,20 @@ public final class ArchiveJob implements Runnable {
                     if (ts == null) {
                         throw new IllegalStateException("нет TrendSource: " + lookup);
                     }
-                    TrendRange range = TrendRangeFactory.byDateRange(new Date(from), new Date(to));
-                    switch (ts.getType()) {
-                        case Analog: {
-                            TrendData<TrendAnalogSample> data =
-                                    ((AnalogTrendSource) ts).getTrendData(range);
-                            data.process(new AnalogProc());
-                            break;
-                        }
-                        case Digital: {
-                            TrendData<TrendDigitalSample> data =
-                                    ((DigitalTrendSource) ts).getTrendData(range);
-                            data.process(new DigitalProc());
-                            break;
-                        }
-                        case EquipmentColor: {
-                            TrendData<TrendEquipmentColorSample> data =
-                                    ((EquipmentColorTrendSource) ts).getTrendData(range);
-                            data.process(new ColorProc());
-                            break;
-                        }
-                        default:
-                            throw new IllegalStateException("тип тренда не поддержан: " + ts.getType());
+                    if (ts.getType() != TrendSource.Type.Analog) {
+                        throw new IllegalStateException("почасовой архив поддержан только для аналоговых трендов "
+                                + "(нарастающий итог); тип: " + ts.getType());
                     }
+                    TrendRange range = TrendRangeFactory.byDateRange(new Date(from), new Date(to));
+                    TrendData<TrendAnalogSample> data = ((AnalogTrendSource) ts).getTrendData(range);
+                    data.process(new AnalogProc());
                 }
             });
         } catch (Throwable t) {
             Throwable cause = rootCause(t);
             if (cause instanceof StopSignal) {
                 outSamples[0] = 0;
-                return 0;
+                return -2L;
             }
             if (cause instanceof WindowTooBig) {
                 outSamples[0] = 0;
@@ -450,41 +466,65 @@ public final class ArchiveJob implements Runnable {
             throw t instanceof Exception ? (Exception) t : new RuntimeException(t);
         }
 
-        outSamples[0] = wRows;
-        if (wRows == 0) {
-            return 0;
-        }
-        ArchiveSchema.ensurePartitions(pg, startMs, endMs);
-        byte[] bytes = wSb.toString().getBytes(StandardCharsets.UTF_8);
-        CopyIn copy = copyManager.copyIn(COPY_SQL);
-        try {
-            copy.writeToCopy(bytes, 0, bytes.length);
-            copy.endCopy();
-        } catch (Exception e) {
-            try {
-                copy.cancelCopy();
-            } catch (Exception ignored) {
-            }
-            throw e;
-        }
+        outSamples[0] = wRawCount;
         return wLastTs;
     }
 
-    private void appendRow(long ts, String value, String state, String color, int quality) {
+    /** Складывает аналоговый сэмпл в часовую корзину (последнее значение часа). */
+    private void appendAnalog(long ts, double v) {
         if (cancel) {
             throw StopSignal.INSTANCE;
         }
-        if (wRows >= MAX_WINDOW_ROWS) {
+        if (Double.isNaN(v)) {
+            return;
+        }
+        if (wRawCount >= MAX_WINDOW_ROWS) {
             throw WindowTooBig.INSTANCE;
         }
-        wSb.append(wTrendId).append('\t')
-                .append(TS_FMT.format(Instant.ofEpochMilli(ts))).append('\t')
-                .append(value).append('\t')
-                .append(state).append('\t')
-                .append(color).append('\t')
-                .append(quality).append('\n');
-        wRows++;
+        long hour = Instant.ofEpochMilli(ts).atZone(zone)
+                .truncatedTo(ChronoUnit.HOURS).toInstant().toEpochMilli();
+        HourBucket b = wHours.get(hour);
+        if (b == null) {
+            b = new HourBucket();
+            b.hour = hour;
+            wHours.put(hour, b);
+        }
+        b.lastTs = ts;
+        b.lastValue = v;
+        b.samples++;
+        wRawCount++;
         wLastTs = ts;
+    }
+
+    /**
+     * Пишет часовые корзины окна в sample_hour как «сырые» (pending). При повторе часа
+     * (окно разрезало час или продолжение после паузы) счётчик samples складывается,
+     * последнее значение/время заменяется. Окончательные значения/flags ставит HourlyCleaner.
+     */
+    private void flushHourly(Connection pg, long trendId) throws SQLException {
+        if (wHours == null || wHours.isEmpty()) {
+            return;
+        }
+        String sql = "INSERT INTO trend_archive.sample_hour "
+                + "(trend_id, hour, value, raw_value, raw_ts, samples, flags) VALUES (?,?,?,?,?,?,?) "
+                + "ON CONFLICT (trend_id, hour) DO UPDATE SET "
+                + "raw_value = EXCLUDED.raw_value, raw_ts = EXCLUDED.raw_ts, "
+                + "samples = sample_hour.samples + EXCLUDED.samples, "
+                + "value = EXCLUDED.value, flags = EXCLUDED.flags";
+        try (PreparedStatement ps = pg.prepareStatement(sql)) {
+            for (HourBucket b : wHours.values()) {
+                ps.setLong(1, trendId);
+                ps.setTimestamp(2, new Timestamp(b.hour));
+                ps.setDouble(3, b.lastValue);
+                ps.setDouble(4, b.lastValue);
+                ps.setTimestamp(5, new Timestamp(b.lastTs));
+                ps.setInt(6, (int) b.samples);
+                ps.setInt(7, HourlyCleaner.F_PENDING);
+                ps.addBatch();
+            }
+            ps.executeBatch();
+        }
+        wHours.clear();
     }
 
     // ======================= процессоры WebCTRL =======================
@@ -496,8 +536,7 @@ public final class ArchiveJob implements Runnable {
 
         @Override
         public void processData(TrendAnalogSample s) {
-            double v = s.doubleValue();
-            appendRow(s.getTimeInMillis(), Double.isNaN(v) ? "\\N" : Double.toString(v), "\\N", "\\N", 0);
+            appendAnalog(s.getTimeInMillis(), s.doubleValue());
         }
 
         @Override
@@ -509,60 +548,25 @@ public final class ArchiveJob implements Runnable {
         }
     }
 
-    private final class DigitalProc implements TrendProcessor<TrendDigitalSample> {
-        @Override
-        public void processStart(Date d, TrendDigitalSample s) {
-        }
-
-        @Override
-        public void processData(TrendDigitalSample s) {
-            appendRow(s.getTimeInMillis(), "\\N", s.getState() ? "t" : "f", "\\N", 0);
-        }
-
-        @Override
-        public void processEnd(Date d, TrendDigitalSample s) {
-        }
-
-        @Override
-        public void processHole(Date from, Date to) {
-        }
-    }
-
-    private final class ColorProc implements TrendProcessor<TrendEquipmentColorSample> {
-        @Override
-        public void processStart(Date d, TrendEquipmentColorSample s) {
-        }
-
-        @Override
-        public void processData(TrendEquipmentColorSample s) {
-            String color = "\\N";
-            try {
-                if (s.value() != null && s.value().getColor() != null) {
-                    color = Integer.toString(s.value().getColor().getRGB());
-                }
-            } catch (Exception ignored) {
-            }
-            appendRow(s.getTimeInMillis(), "\\N", "\\N", color, 0);
-        }
-
-        @Override
-        public void processEnd(Date d, TrendEquipmentColorSample s) {
-        }
-
-        @Override
-        public void processHole(Date from, Date to) {
-        }
-    }
-
     // ======================= PostgreSQL =======================
 
     private long upsertMeta(Connection pg, SelectedStore.Entry e) throws SQLException {
+        TreeCatalog.Entry ce = catalogById.get(e.id);
+        String site = ce == null ? "" : safeStr(ce.site);
+        String group = ce == null ? "" : safeStr(ce.groupCode);
+        String groupName = ce == null ? "" : safeStr(ce.groupLabel);
+        String meter = ce == null ? "" : safeStr(ce.meterName);
         String sql = "INSERT INTO trend_archive.trend_meta "
-                + "(persistent_id, name, path, kind, window_hours, retention_days, enabled) "
-                + "VALUES (?,?,?,?,?,?,?) "
+                + "(persistent_id, name, path, kind, window_hours, retention_days, enabled, "
+                + "site, meter_group, meter_group_name, meter) "
+                + "VALUES (?,?,?,?,?,?,?,?,?,?,?) "
                 + "ON CONFLICT (persistent_id) DO UPDATE SET name=EXCLUDED.name, path=EXCLUDED.path, "
                 + "kind=EXCLUDED.kind, window_hours=EXCLUDED.window_hours, "
-                + "retention_days=EXCLUDED.retention_days, enabled=EXCLUDED.enabled "
+                + "retention_days=EXCLUDED.retention_days, enabled=EXCLUDED.enabled, "
+                + "site=COALESCE(NULLIF(EXCLUDED.site,''), trend_meta.site), "
+                + "meter_group=COALESCE(NULLIF(EXCLUDED.meter_group,''), trend_meta.meter_group), "
+                + "meter_group_name=COALESCE(NULLIF(EXCLUDED.meter_group_name,''), trend_meta.meter_group_name), "
+                + "meter=COALESCE(NULLIF(EXCLUDED.meter,''), trend_meta.meter) "
                 + "RETURNING trend_id";
         try (PreparedStatement ps = pg.prepareStatement(sql)) {
             ps.setString(1, e.id);
@@ -572,11 +576,19 @@ public final class ArchiveJob implements Runnable {
             ps.setInt(5, WINDOW_HOURS);
             ps.setInt(6, retentionDays);
             ps.setBoolean(7, e.enabled);
+            ps.setString(8, site);
+            ps.setString(9, group);
+            ps.setString(10, groupName);
+            ps.setString(11, meter);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
                 return rs.getLong(1);
             }
         }
+    }
+
+    private static String safeStr(String s) {
+        return s == null ? "" : s;
     }
 
     private void updateWindow(Connection pg, long trendId, int windowHours) throws SQLException {
@@ -615,11 +627,11 @@ public final class ArchiveJob implements Runnable {
     private void deleteOld(Connection pg, long trendId, int retentionDays) throws SQLException {
         long cutoff = System.currentTimeMillis() - retentionDays * 86_400_000L;
         try (PreparedStatement ps = pg.prepareStatement(
-                "DELETE FROM trend_archive.sample WHERE trend_id = ? AND ts < ?")) {
+                "DELETE FROM trend_archive.sample_hour WHERE trend_id = ? AND hour < ?")) {
             ps.setLong(1, trendId);
             ps.setTimestamp(2, new Timestamp(cutoff));
             int n = ps.executeUpdate();
-            note("  retention " + retentionDays + " дн: удалено строк " + n);
+            note("  retention " + retentionDays + " дн: удалено часов " + n);
         }
     }
 
@@ -690,6 +702,7 @@ public final class ArchiveJob implements Runnable {
         sb.append("\"startedAt\":").append(startedAt).append(',');
         sb.append("\"finishedAt\":").append(finishedAt).append(',');
         sb.append("\"totalRows\":").append(totalRows).append(',');
+        sb.append("\"totalHours\":").append(totalHours).append(',');
         sb.append("\"totalWindows\":").append(totalWindows).append(',');
         sb.append("\"plannedWindows\":").append(plannedWindows).append(',');
         sb.append("\"heapUsedMb\":").append((Runtime.getRuntime().totalMemory()

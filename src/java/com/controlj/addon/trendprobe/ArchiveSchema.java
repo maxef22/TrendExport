@@ -3,15 +3,13 @@ package com.controlj.addon.trendprobe;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.time.Instant;
-import java.time.YearMonth;
-import java.time.ZoneOffset;
 
 /**
  * Схема архива в PostgreSQL. Создаётся идемпотентно (CREATE ... IF NOT EXISTS).
  *
- * sample партиционируется по месяцам: партиция создаётся на лету под окно, которое пишем.
- * Так дешевле удалять старое (в будущем — DROP TABLE партиции) и меньше индекс.
+ * sample_hour — одна строка на час тренда (аналоговый нарастающий итог): сырое последнее
+ * значение часа и исправленное значение с флагом. Сырые сэмплы в PostgreSQL не хранятся.
+ * Старая таблица sample (версии до 0.13) остаётся до миграции через отдельное действие.
  */
 final class ArchiveSchema {
 
@@ -29,16 +27,20 @@ final class ArchiveSchema {
                     + " retention_days integer NOT NULL DEFAULT 0,"
                     + " enabled boolean NOT NULL DEFAULT true,"
                     + " created_at timestamptz NOT NULL DEFAULT now())",
-            "CREATE TABLE IF NOT EXISTS trend_archive.sample ("
+            "ALTER TABLE trend_archive.trend_meta ADD COLUMN IF NOT EXISTS site text",
+            "ALTER TABLE trend_archive.trend_meta ADD COLUMN IF NOT EXISTS meter_group text",
+            "ALTER TABLE trend_archive.trend_meta ADD COLUMN IF NOT EXISTS meter_group_name text",
+            "ALTER TABLE trend_archive.trend_meta ADD COLUMN IF NOT EXISTS meter text",
+            "CREATE TABLE IF NOT EXISTS trend_archive.sample_hour ("
                     + " trend_id bigint NOT NULL,"
-                    + " ts timestamptz NOT NULL,"
+                    + " hour timestamptz NOT NULL,"
                     + " value double precision,"
-                    + " state boolean,"
-                    + " color integer,"
-                    + " quality smallint NOT NULL DEFAULT 0,"
-                    + " PRIMARY KEY (trend_id, ts)"
-                    + ") PARTITION BY RANGE (ts)",
-            "CREATE INDEX IF NOT EXISTS sample_ts_brin ON trend_archive.sample USING brin (ts)",
+                    + " raw_value double precision,"
+                    + " raw_ts timestamptz,"
+                    + " samples integer NOT NULL DEFAULT 0,"
+                    + " flags smallint NOT NULL DEFAULT 0,"
+                    + " PRIMARY KEY (trend_id, hour))",
+            "CREATE INDEX IF NOT EXISTS sample_hour_brin ON trend_archive.sample_hour USING brin (hour)",
             "CREATE TABLE IF NOT EXISTS trend_archive.sync_state ("
                     + " trend_id bigint PRIMARY KEY,"
                     + " last_ts timestamptz,"
@@ -61,26 +63,6 @@ final class ArchiveSchema {
         try (Statement st = pg.createStatement()) {
             for (String sql : DDL) {
                 st.execute(sql);
-            }
-        }
-    }
-
-    /** Создаёт месячные партиции, покрывающие [fromMs; toMs]. */
-    static void ensurePartitions(Connection pg, long fromMs, long toMs) throws SQLException {
-        if (toMs < fromMs) {
-            return;
-        }
-        YearMonth ym = YearMonth.from(Instant.ofEpochMilli(fromMs).atZone(ZoneOffset.UTC));
-        YearMonth end = YearMonth.from(Instant.ofEpochMilli(toMs).atZone(ZoneOffset.UTC));
-        try (Statement st = pg.createStatement()) {
-            while (!ym.isAfter(end)) {
-                String name = "sample_" + ym.getYear() + "_"
-                        + (ym.getMonthValue() < 10 ? "0" : "") + ym.getMonthValue();
-                String from = ym.atDay(1) + " 00:00:00+00";
-                String to = ym.plusMonths(1).atDay(1) + " 00:00:00+00";
-                st.execute("CREATE TABLE IF NOT EXISTS trend_archive." + name
-                        + " PARTITION OF trend_archive.sample FOR VALUES FROM ('" + from + "') TO ('" + to + "')");
-                ym = ym.plusMonths(1);
             }
         }
     }
