@@ -52,6 +52,8 @@ public final class ArchiveJob implements Runnable {
     static final int WINDOW_HOURS = 24;
     /** Целевое число сэмплов в одном окне: ограничивает память на плотных трендах. */
     static final int TARGET_WINDOW_ROWS = 25000;
+    /** Жёсткий предел строк в одном окне: при превышении окно перечитывается меньшим. */
+    static final int MAX_WINDOW_ROWS = 50000;
     /** Минимальная длительность окна. */
     static final long MIN_WINDOW_MS = 3600_000L;
     /** Максимальная длительность окна: не даём редким трендам читать весь диапазон одним вызовом. */
@@ -74,6 +76,15 @@ public final class ArchiveJob implements Runnable {
         }
     }
 
+    private static final class WindowTooBig extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        static final WindowTooBig INSTANCE = new WindowTooBig();
+
+        private WindowTooBig() {
+            super("window too big", null, false, false);
+        }
+    }
+
     private final File dataDir;
     private final double heapPct;
 
@@ -91,6 +102,8 @@ public final class ArchiveJob implements Runnable {
     private CopyManager copyManager;
     /** Общее хранение из pg.properties; 0 — всё. */
     private int retentionDays;
+    /** Сбор остановлен из-за нехватки heap; повторный запуск продолжит с водяного знака. */
+    private boolean paused;
 
     // состояние текущего окна
     private long wTrendId;
@@ -162,7 +175,9 @@ public final class ArchiveJob implements Runnable {
                     try {
                         collectTrend(pg, conn, e);
                         pg.commit();
-                        done++;
+                        if (!paused) {
+                            done++;
+                        }
                     } catch (Throwable t) {
                         try {
                             pg.rollback();
@@ -170,10 +185,19 @@ public final class ArchiveJob implements Runnable {
                         }
                         note("ОШИБКА " + e.name + ": " + cut(String.valueOf(rootCause(t)), 300));
                     }
+                    if (paused) {
+                        break;
+                    }
                 }
                 currentTrend = "";
-                status = cancel ? "cancelled" : "done";
-                note("итого: трендов " + done + ", строк " + totalRows + ", окон " + totalWindows);
+                status = cancel ? "cancelled" : (paused ? "paused" : "done");
+                if (paused) {
+                    message = "пауза: heap выше порога; запустите сбор снова — продолжит с водяного знака";
+                    note("пауза: прогресс сохранён, итого трендов " + done + ", строк " + totalRows
+                            + ", окон " + totalWindows);
+                } else {
+                    note("итого: трендов " + done + ", строк " + totalRows + ", окон " + totalWindows);
+                }
             }
         } catch (Throwable t) {
             status = "error";
@@ -234,9 +258,10 @@ public final class ArchiveJob implements Runnable {
         }
 
         long window = chooseWindow(times[0], times[1], info[0], info[1]);
-        int estWindows = (int) Math.min(Integer.MAX_VALUE, (latest - from) / window + 1);
-        plannedWindows += estWindows;
-        updateWindow(pg, trendId, (int) Math.max(1L, (window + 3599_999L) / 3600_000L));
+        long plannedRemaining = estimateWindows(from, latest, window);
+        int estWindows = (int) Math.min(Integer.MAX_VALUE, plannedRemaining);
+        plannedWindows += plannedRemaining;
+        updateWindow(pg, trendId, windowHours(window));
         note("  окно " + windowLabel(window) + ", оценка окон: " + estWindows);
 
         long cursor = from;
@@ -248,12 +273,34 @@ public final class ArchiveJob implements Runnable {
                 break;
             }
             if (heapTooHigh()) {
-                note("  пауза: heap выше порога");
-                break;
+                note("  heap выше порога — ждём освобождения…");
+                if (!waitForHeap()) {
+                    if (!cancel) {
+                        paused = true;
+                        note("  пауза: heap не освободился");
+                    }
+                    break;
+                }
+                note("  продолжаю");
             }
             long end = Math.min(cursor + window - 1, latest);
             long[] cnt = new long[1];
             long lastTs = readWindow(conn, pg, trendId, e.id, cursor, end, cnt);
+            if (lastTs == -1L) {
+                long oldWindow = window;
+                window = Math.max(MIN_WINDOW_MS, window / 2);
+                if (window >= oldWindow) {
+                    throw new IllegalStateException("окно переполнено даже при минимальном размере 1 ч");
+                }
+                note("  окно " + windowLabel(oldWindow) + " переполнено, уменьшаю до " + windowLabel(window));
+                long rem = estimateWindows(cursor, latest, window);
+                plannedWindows += rem - plannedRemaining;
+                plannedRemaining = rem;
+                estWindows = windows + (int) Math.min(Integer.MAX_VALUE, rem);
+                step = Math.max(1, estWindows / 10);
+                updateWindow(pg, trendId, windowHours(window));
+                continue;
+            }
             rows += cnt[0];
             windows++;
             totalRows += cnt[0];
@@ -263,6 +310,18 @@ public final class ArchiveJob implements Runnable {
             }
             pg.commit();
             cursor = end + 1;
+            if (cnt[0] > 0) {
+                long adapted = adaptWindow(window, cnt[0]);
+                if (adapted != window) {
+                    window = adapted;
+                    updateWindow(pg, trendId, windowHours(window));
+                }
+            }
+            long rem = estimateWindows(cursor, latest, window);
+            plannedWindows += rem - plannedRemaining;
+            plannedRemaining = rem;
+            estWindows = windows + (int) Math.min(Integer.MAX_VALUE, rem);
+            step = Math.max(1, estWindows / 10);
             if (windows % step == 0 && windows < estWindows) {
                 note("  окно " + windows + "/" + estWindows + ", строк " + rows);
             }
@@ -270,7 +329,30 @@ public final class ArchiveJob implements Runnable {
         if (retentionDays > 0) {
             deleteOld(pg, trendId, retentionDays);
         }
-        note("  готово: строк " + rows + ", окон " + windows);
+        note(paused ? "  пауза: строк " + rows + ", окон " + windows
+                : "  готово: строк " + rows + ", окон " + windows);
+    }
+
+    private static long estimateWindows(long fromMs, long latestMs, long windowMs) {
+        if (fromMs > latestMs || windowMs <= 0) {
+            return 0L;
+        }
+        return (latestMs - fromMs) / windowMs + 1;
+    }
+
+    private static int windowHours(long ms) {
+        return (int) Math.max(1L, (ms + 3599_999L) / 3600_000L);
+    }
+
+    /** По фактическому числу строк подгоняет длительность следующего окна к TARGET_WINDOW_ROWS. */
+    private static long adaptWindow(long currentWindow, long rows) {
+        long next = currentWindow;
+        if (rows > TARGET_WINDOW_ROWS * 5L / 4L) {
+            next = (long) ((double) currentWindow * TARGET_WINDOW_ROWS / rows);
+        } else if (rows < TARGET_WINDOW_ROWS / 2L) {
+            next = currentWindow * 2L;
+        }
+        return Math.max(MIN_WINDOW_MS, Math.min(next, MAX_WINDOW_MS));
     }
 
     /**
@@ -300,7 +382,7 @@ public final class ArchiveJob implements Runnable {
 
     private static String windowLabel(long ms) {
         long hours = Math.max(1L, (ms + 3599_999L) / 3600_000L);
-        if (hours >= 48 && hours % 24 == 0) {
+        if (hours >= 48) {
             return (hours / 24) + " сут";
         }
         return hours + " ч";
@@ -308,7 +390,8 @@ public final class ArchiveJob implements Runnable {
 
     /**
      * Читает окно из WebCTRL в память (текст для COPY), затем одним COPY отправляет в PostgreSQL.
-     * Возвращает ts последнего записанного сэмпла или 0, если данных не было.
+     * Возвращает ts последнего записанного сэмпла, 0 если данных не было,
+     * -1 если строк в окне больше MAX_WINDOW_ROWS (окно нужно перечитать меньшим).
      */
     private long readWindow(SystemConnection conn, Connection pg, long trendId, String lookup,
                             long startMs, long endMs, long[] outSamples) throws Exception {
@@ -355,9 +438,14 @@ public final class ArchiveJob implements Runnable {
                 }
             });
         } catch (Throwable t) {
-            if (rootCause(t) instanceof StopSignal) {
+            Throwable cause = rootCause(t);
+            if (cause instanceof StopSignal) {
                 outSamples[0] = 0;
                 return 0;
+            }
+            if (cause instanceof WindowTooBig) {
+                outSamples[0] = 0;
+                return -1L;
             }
             throw t instanceof Exception ? (Exception) t : new RuntimeException(t);
         }
@@ -383,6 +471,12 @@ public final class ArchiveJob implements Runnable {
     }
 
     private void appendRow(long ts, String value, String state, String color, int quality) {
+        if (cancel) {
+            throw StopSignal.INSTANCE;
+        }
+        if (wRows >= MAX_WINDOW_ROWS) {
+            throw WindowTooBig.INSTANCE;
+        }
         wSb.append(wTrendId).append('\t')
                 .append(TS_FMT.format(Instant.ofEpochMilli(ts))).append('\t')
                 .append(value).append('\t')
@@ -391,9 +485,6 @@ public final class ArchiveJob implements Runnable {
                 .append(quality).append('\n');
         wRows++;
         wLastTs = ts;
-        if (cancel) {
-            throw StopSignal.INSTANCE;
-        }
     }
 
     // ======================= процессоры WebCTRL =======================
@@ -547,6 +638,29 @@ public final class ArchiveJob implements Runnable {
         Runtime rt = Runtime.getRuntime();
         long used = rt.totalMemory() - rt.freeMemory();
         return max > 0 && used > (long) (heapPct * max);
+    }
+
+    /**
+     * Heap выше порога — обычно это просто ещё не собранный мусор. Пробуем освободить его
+     * и подождать; если не помогло — возвращаем false, и сбор останавливается в статусе paused.
+     */
+    private boolean waitForHeap() {
+        System.gc();
+        for (int i = 0; i < 5; i++) {
+            if (cancel) {
+                return false;
+            }
+            try {
+                Thread.sleep(2000L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            if (!heapTooHigh()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Throwable rootCause(Throwable t) {
