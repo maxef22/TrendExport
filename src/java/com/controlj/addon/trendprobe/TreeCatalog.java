@@ -329,7 +329,7 @@ final class TreeCatalog {
                 sa.name = siteName;
                 sites.put(siteName, sa);
             }
-            String gkey = safe(e.groupCode) + "\u0001" + safe(e.groupNode);
+            String gkey = siteName + "\u0001" + safe(e.groupCode) + "\u0001" + safe(e.groupNode);
             GroupAgg ga = groups.get(gkey);
             if (ga == null) {
                 ga = new GroupAgg();
