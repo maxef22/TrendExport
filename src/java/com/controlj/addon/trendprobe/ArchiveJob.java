@@ -48,8 +48,15 @@ import java.util.List;
  */
 public final class ArchiveJob implements Runnable {
 
-    /** Окно чтения одно для всех трендов — сутки. */
+    /** Окно по умолчанию (для нового тренда) — сутки. */
     static final int WINDOW_HOURS = 24;
+    /** Целевое число сэмплов в одном окне: ограничивает память на плотных трендах. */
+    static final int TARGET_WINDOW_ROWS = 25000;
+    /** Минимальная длительность окна. */
+    static final long MIN_WINDOW_MS = 3600_000L;
+    /** Максимальная длительность окна: не даём редким трендам читать весь диапазон одним вызовом. */
+    static final long MAX_WINDOW_MS = 31L * 24L * 3600_000L;
+    private static final long DEFAULT_WINDOW_MS = WINDOW_HOURS * 3600_000L;
 
     private static final String COPY_SQL =
             "COPY trend_archive.sample (trend_id, ts, value, state, color, quality) FROM STDIN";
@@ -77,6 +84,7 @@ public final class ArchiveJob implements Runnable {
     public volatile long finishedAt;
     public volatile long totalRows;
     public volatile long totalWindows;
+    public volatile long plannedWindows;
     public volatile boolean cancel;
     public final List<String> lines = Collections.synchronizedList(new ArrayList<String>());
 
@@ -179,9 +187,10 @@ public final class ArchiveJob implements Runnable {
 
     private void collectTrend(Connection pg, SystemConnection conn, SelectedStore.Entry e) throws Exception {
         long trendId = upsertMeta(pg, e);
-        note("старт: " + e.name + " (окно " + WINDOW_HOURS + " ч)");
+        note("старт: " + e.name);
 
         final long[] times = {0, 0};
+        final long[] info = {0, 0}; // [0] — интервал сэмплирования (0, если тренд не интервальный), [1] — всего сэмплов
         conn.runReadAction(FieldAccessFactory.newDisabledFieldAccess(), new ReadAction() {
             @Override
             public void execute(SystemAccess access) throws Exception {
@@ -199,6 +208,16 @@ public final class ArchiveJob implements Runnable {
                 if (l != null) {
                     times[1] = l.getTime();
                 }
+                try {
+                    if (ts.isInterval()) {
+                        info[0] = Math.max(0L, ts.getSampleInterval());
+                    }
+                } catch (Throwable ignored) {
+                }
+                try {
+                    info[1] = Math.max(0L, ts.getNumberOfSamplesInDatabase());
+                } catch (Throwable ignored) {
+                }
             }
         });
         if (times[0] <= 0 || times[1] <= 0) {
@@ -214,10 +233,16 @@ public final class ArchiveJob implements Runnable {
             return;
         }
 
-        long window = WINDOW_HOURS * 3600_000L;
+        long window = chooseWindow(times[0], times[1], info[0], info[1]);
+        int estWindows = (int) Math.min(Integer.MAX_VALUE, (latest - from) / window + 1);
+        plannedWindows += estWindows;
+        updateWindow(pg, trendId, (int) Math.max(1L, (window + 3599_999L) / 3600_000L));
+        note("  окно " + windowLabel(window) + ", оценка окон: " + estWindows);
+
         long cursor = from;
         long rows = 0;
         int windows = 0;
+        int step = Math.max(1, estWindows / 10);
         while (cursor <= latest) {
             if (cancel) {
                 break;
@@ -238,11 +263,47 @@ public final class ArchiveJob implements Runnable {
             }
             pg.commit();
             cursor = end + 1;
+            if (windows % step == 0 && windows < estWindows) {
+                note("  окно " + windows + "/" + estWindows + ", строк " + rows);
+            }
         }
         if (retentionDays > 0) {
             deleteOld(pg, trendId, retentionDays);
         }
         note("  готово: строк " + rows + ", окон " + windows);
+    }
+
+    /**
+     * Длительность окна по частоте тренда: примерно TARGET_WINDOW_ROWS сэмплов на окно.
+     * Для интервальных трендов используем точный sampleInterval, для остальных — среднюю
+     * плотность по всей истории. Ограничена от MIN_WINDOW_MS до MAX_WINDOW_MS.
+     */
+    private static long chooseWindow(long oldest, long latest, long sampleIntervalMs, long totalSamples) {
+        long window;
+        if (sampleIntervalMs > 0) {
+            if (sampleIntervalMs > Long.MAX_VALUE / TARGET_WINDOW_ROWS) {
+                window = MAX_WINDOW_MS;
+            } else {
+                window = sampleIntervalMs * TARGET_WINDOW_ROWS;
+            }
+        } else {
+            long span = latest - oldest;
+            if (span > 0 && totalSamples > 1) {
+                double samplesPerMs = (double) totalSamples / (double) span;
+                window = (long) (TARGET_WINDOW_ROWS / samplesPerMs);
+            } else {
+                window = DEFAULT_WINDOW_MS;
+            }
+        }
+        return Math.max(MIN_WINDOW_MS, Math.min(window, MAX_WINDOW_MS));
+    }
+
+    private static String windowLabel(long ms) {
+        long hours = Math.max(1L, (ms + 3599_999L) / 3600_000L);
+        if (hours >= 48 && hours % 24 == 0) {
+            return (hours / 24) + " сут";
+        }
+        return hours + " ч";
     }
 
     /**
@@ -427,6 +488,15 @@ public final class ArchiveJob implements Runnable {
         }
     }
 
+    private void updateWindow(Connection pg, long trendId, int windowHours) throws SQLException {
+        try (PreparedStatement ps = pg.prepareStatement(
+                "UPDATE trend_archive.trend_meta SET window_hours = ? WHERE trend_id = ?")) {
+            ps.setInt(1, windowHours);
+            ps.setLong(2, trendId);
+            ps.executeUpdate();
+        }
+    }
+
     private Timestamp getLastTs(Connection pg, long trendId) throws SQLException {
         try (PreparedStatement ps = pg.prepareStatement(
                 "SELECT last_ts FROM trend_archive.sync_state WHERE trend_id = ?")) {
@@ -507,6 +577,7 @@ public final class ArchiveJob implements Runnable {
         sb.append("\"finishedAt\":").append(finishedAt).append(',');
         sb.append("\"totalRows\":").append(totalRows).append(',');
         sb.append("\"totalWindows\":").append(totalWindows).append(',');
+        sb.append("\"plannedWindows\":").append(plannedWindows).append(',');
         sb.append("\"heapUsedMb\":").append((Runtime.getRuntime().totalMemory()
                 - Runtime.getRuntime().freeMemory()) / (1024 * 1024)).append(',');
         sb.append("\"heapMaxMb\":").append(Runtime.getRuntime().maxMemory() / (1024 * 1024)).append(',');

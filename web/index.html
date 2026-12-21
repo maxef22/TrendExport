@@ -197,7 +197,7 @@
       <label>хранить в архиве, дней (0 — всё)</label>
       <input type="number" id="pgRetention" min="0" value="0" style="min-width:110px">
     </div>
-    <span class="hint" style="margin-bottom:20px">Общее для всех трендов; окно чтения — всегда 24 часа.</span>
+    <span class="hint" style="margin-bottom:20px">Общее для всех трендов.</span>
   </div>
   <div class="row" style="margin-top:10px">
     <button class="secondary" onclick="pgSave()">Сохранить</button>
@@ -208,7 +208,7 @@
   <div class="row" style="margin-top:12px">
     <button id="btnArchive" onclick="archiveStart()">Собрать сейчас</button>
     <button class="danger" onclick="archiveStop()">Стоп</button>
-    <span class="hint">Читает включённые тренды из списка выше окнами по 24 часа (хранение — общее поле выше) и пишет в <code>trend_archive.sample</code>. Повторный запуск догружает только новое.</span>
+    <span class="hint">Читает включённые тренды из списка выше окнами (размер окна подбирается сам) и пишет в <code>trend_archive.sample</code>. Повторный запуск догружает только новое.</span>
   </div>
   <div id="archState" class="muted" style="margin-top:8px">архивация ещё не запускалась</div>
   <pre id="archLog" class="archlog" style="display:none"></pre>
@@ -810,6 +810,7 @@ function renderArchive(d) {
   var html = '<span class="badge ' + cls + '">' + esc(r.status) + '</span> ';
   if (r.currentTrend) { html += 'сейчас: <b>' + esc(r.currentTrend) + '</b> · '; }
   html += 'строк ' + r.totalRows + ', окон ' + r.totalWindows
+      + (r.plannedWindows ? '/' + r.plannedWindows : '')
       + ', heap ' + r.heapUsedMb + '/' + r.heapMaxMb + ' МБ';
   if (r.message) { html += '<br><span style="color:#8f1f1f">' + esc(r.message) + '</span>'; }
   st.className = '';
