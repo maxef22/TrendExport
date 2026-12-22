@@ -78,6 +78,12 @@ public class ProbeServlet extends HttpServlet {
                 case "trends":
                     trends(req, resp);
                     break;
+                case "view-trends":
+                    viewTrends(resp);
+                    break;
+                case "view-series":
+                    viewSeries(req, resp);
+                    break;
                 case "catalog":
                     catalog(resp);
                     break;
@@ -238,6 +244,25 @@ public class ProbeServlet extends HttpServlet {
         int limit = intParam(req, "limit", 500);
         SystemConnection conn = DirectAccess.getDirectAccess().getRootSystemConnection();
         writeJson(resp, TrendFinder.subtree(conn, node, depth, limit, trim(req.getParameter("mask"))));
+    }
+
+    /** Список трендов, по которым уже есть почасовой ряд (для страницы просмотра). */
+    private void viewTrends(HttpServletResponse resp) throws Exception {
+        PgConfig.Config c = PgConfig.load(outputDir());
+        try (Connection pg = DriverManager.getConnection(c.url, c.user, c.password)) {
+            writeJson(resp, ViewData.listTrends(pg));
+        }
+    }
+
+    /** Ряд потребления по тренду за период. */
+    private void viewSeries(HttpServletRequest req, HttpServletResponse resp) throws Exception {
+        String id = trim(req.getParameter("id"));
+        long[] range = requestedRange(req);
+        String bucket = lower(req.getParameter("bucket"));
+        PgConfig.Config c = PgConfig.load(outputDir());
+        try (Connection pg = DriverManager.getConnection(c.url, c.user, c.password)) {
+            writeJson(resp, ViewData.series(pg, id, range[0], range[1], bucket));
+        }
     }
 
     /** Сохранённый каталог дерева (без повторного сканирования). */

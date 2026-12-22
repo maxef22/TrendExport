@@ -32,6 +32,10 @@
         <servlet-name>PageServlet</servlet-name>
         <url-pattern>/test</url-pattern>
     </servlet-mapping>
+    <servlet-mapping>
+        <servlet-name>PageServlet</servlet-name>
+        <url-pattern>/view</url-pattern>
+    </servlet-mapping>
 
     <!-- Контент для графического элемента WebCTRL «Add-on Content» (Content Path = include_content). -->
     <servlet>
