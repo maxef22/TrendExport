@@ -1015,6 +1015,9 @@ function renderArchive(d) {
   var r = d.run;
   var cls = r.status === 'running' ? 'run' : (r.status === 'done' ? 'done' : r.status);
   var html = '<span class="badge ' + cls + '">' + esc(r.status) + '</span> ';
+  if (r.trendsTotal != null) {
+    html += 'тренды ' + r.trendsDone + '/' + r.trendsTotal + ' · ';
+  }
   if (r.currentTrend) { html += 'сейчас: <b>' + esc(r.currentTrend) + '</b> · '; }
   html += 'сэмплов ' + r.totalRows + ', часов ' + (r.totalHours || 0) + ', окон ' + r.totalWindows
       + (r.plannedWindows ? '/' + r.plannedWindows : '')

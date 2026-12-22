@@ -88,6 +88,8 @@ public final class ArchiveJob implements Runnable {
     public volatile long totalHours;
     public volatile long totalWindows;
     public volatile long plannedWindows;
+    public volatile long trendsDone;
+    public volatile long trendsTotal;
     public volatile boolean cancel;
     public final List<String> lines = Collections.synchronizedList(new ArrayList<String>());
 
@@ -167,6 +169,14 @@ public final class ArchiveJob implements Runnable {
 
                 List<SelectedStore.Entry> list = SelectedStore.list(dataDir);
                 int done = 0;
+                int enabledCount = 0;
+                for (SelectedStore.Entry x : list) {
+                    if (x.enabled) {
+                        enabledCount++;
+                    }
+                }
+                trendsTotal = enabledCount;
+                trendsDone = 0;
                 if (list.isEmpty()) {
                     note("список выбранных трендов пуст");
                 }
@@ -192,6 +202,9 @@ public final class ArchiveJob implements Runnable {
                         } catch (SQLException ignored) {
                         }
                         note("ОШИБКА " + e.name + ": " + cut(String.valueOf(rootCause(t)), 300));
+                    }
+                    if (!paused) {
+                        trendsDone++;
                     }
                     if (paused) {
                         break;
@@ -699,6 +712,8 @@ public final class ArchiveJob implements Runnable {
         sb.append("\"status\":").append(Json.q(status)).append(',');
         sb.append("\"message\":").append(Json.q(message)).append(',');
         sb.append("\"currentTrend\":").append(Json.q(currentTrend)).append(',');
+        sb.append("\"trendsDone\":").append(trendsDone).append(',');
+        sb.append("\"trendsTotal\":").append(trendsTotal).append(',');
         sb.append("\"startedAt\":").append(startedAt).append(',');
         sb.append("\"finishedAt\":").append(finishedAt).append(',');
         sb.append("\"totalRows\":").append(totalRows).append(',');
