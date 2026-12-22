@@ -87,6 +87,12 @@ public class ProbeServlet extends HttpServlet {
                 case "catalog-add":
                     catalogAdd(resp);
                     break;
+                case "selected-enable-group":
+                    selectedEnableGroup(req, resp);
+                    break;
+                case "selected-enable-all":
+                    writeJson(resp, SelectedStore.toJson(SelectedStore.enableAll(outputDir())));
+                    break;
                 case "selected":
                     selected(resp);
                     break;
@@ -253,6 +259,47 @@ public class ProbeServlet extends HttpServlet {
             return;
         }
         java.util.List<SelectedStore.Entry> list = SelectedStore.addCatalog(outputDir(), cat.entries);
+        writeJson(resp, SelectedStore.toJson(list));
+    }
+
+    /** Оставить включёнными только тренды выбранной площадки (и группы, если задана). */
+    private void selectedEnableGroup(HttpServletRequest req, HttpServletResponse resp) throws IOException {
+        String site = trim(req.getParameter("site"));
+        String group = trim(req.getParameter("group"));
+        if (site.isEmpty()) {
+            writeJson(resp, "{\"ok\":false,\"error\":\"не задана площадка\"}");
+            return;
+        }
+        TreeCatalog.Catalog cat = TreeCatalog.load(outputDir());
+        if (cat == null || cat.entries == null || cat.entries.isEmpty()) {
+            writeJson(resp, "{\"ok\":false,\"error\":\"каталог пуст — сначала «Собрать дерево KPI»\"}");
+            return;
+        }
+        java.util.Set<String> catIds = new java.util.HashSet<String>();
+        for (TreeCatalog.Entry c : cat.entries) {
+            if (c.site == null || !site.equalsIgnoreCase(c.site.trim())) {
+                continue;
+            }
+            if (!group.isEmpty() && (c.groupCode == null || !group.equalsIgnoreCase(c.groupCode.trim()))) {
+                continue;
+            }
+            catIds.add(c.trendId);
+        }
+        if (catIds.isEmpty()) {
+            writeJson(resp, "{\"ok\":false,\"error\":\"в каталоге нет трендов для выбранной площадки/группы\"}");
+            return;
+        }
+        java.util.Set<String> selectedIds = new java.util.HashSet<String>();
+        for (SelectedStore.Entry e : SelectedStore.list(outputDir())) {
+            if (e.id != null && catIds.contains(e.id)) {
+                selectedIds.add(e.id);
+            }
+        }
+        if (selectedIds.isEmpty()) {
+            writeJson(resp, "{\"ok\":false,\"error\":\"эти тренды ещё не добавлены в выбранные — нажмите «Добавить все в выбранные»\"}");
+            return;
+        }
+        java.util.List<SelectedStore.Entry> list = SelectedStore.enableOnly(outputDir(), selectedIds);
         writeJson(resp, SelectedStore.toJson(list));
     }
 

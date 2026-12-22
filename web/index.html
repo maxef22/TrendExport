@@ -164,6 +164,19 @@
       <input type="number" step="any" id="csvVMax" style="min-width:110px" placeholder="не важно">
     </div>
   </div>
+  <div class="row" style="margin-top:8px; align-items:flex-end">
+    <div class="fld">
+      <label>пилот: площадка</label>
+      <select id="scopeSite" onchange="fillScopeGroups()"></select>
+    </div>
+    <div class="fld">
+      <label>группа</label>
+      <select id="scopeGroup"></select>
+    </div>
+    <button class="secondary" onclick="enableScope()">Включить только выбранное</button>
+    <button class="secondary" onclick="enableAllSelected()">Включить все</button>
+    <span id="scopeState" class="hint"></span>
+  </div>
   <div style="max-height:260px; overflow:auto; margin-top:8px">
     <table id="selTable">
       <thead>
@@ -592,14 +605,94 @@ function treeUp() {
   }
 }
 
+var catalogData = null;
+
+function fillScopeSites() {
+  var sel = document.getElementById('scopeSite');
+  if (!sel) { return; }
+  var prev = sel.value;
+  var sites = (catalogData && catalogData.sites) || [];
+  var opts = [];
+  for (var i = 0; i < sites.length; i++) {
+    opts.push('<option value="' + esc(sites[i].name) + '">' + esc(sites[i].name) + '</option>');
+  }
+  if (!opts.length) {
+    sel.innerHTML = '<option value="">—</option>';
+    fillScopeGroups();
+    return;
+  }
+  sel.innerHTML = opts.join('');
+  if (prev) {
+    for (var j = 0; j < sites.length; j++) {
+      if (sites[j].name === prev) { sel.value = prev; break; }
+    }
+  }
+  fillScopeGroups();
+}
+
+function fillScopeGroups() {
+  var gl = document.getElementById('scopeGroup');
+  var site = document.getElementById('scopeSite');
+  if (!gl || !site) { return; }
+  var prev = gl.value;
+  var sites = (catalogData && catalogData.sites) || [];
+  var groups = [];
+  for (var i = 0; i < sites.length; i++) {
+    if (sites[i].name === site.value) { groups = sites[i].groups || []; break; }
+  }
+  var opts = ['<option value="">(вся площадка)</option>'];
+  for (var j = 0; j < groups.length; j++) {
+    var g = groups[j];
+    opts.push('<option value="' + esc(g.code) + '">' + esc(g.code)
+        + (g.label ? ' — ' + esc(g.label) : '') + '</option>');
+  }
+  gl.innerHTML = opts.join('');
+  if (prev) {
+    for (var k = 0; k < groups.length; k++) {
+      if (groups[k].code === prev) { gl.value = prev; break; }
+    }
+  }
+}
+
+function enableScope() {
+  var site = document.getElementById('scopeSite').value;
+  var group = document.getElementById('scopeGroup').value;
+  var st = document.getElementById('scopeState');
+  if (!site) { alert('сначала соберите дерево KPI'); return; }
+  st.textContent = 'включаю…';
+  api('action=selected-enable-group&site=' + encodeURIComponent(site)
+      + '&group=' + encodeURIComponent(group)).then(function (d) {
+    if (!d.ok) {
+      st.textContent = 'ошибка: ' + (d.error || 'не удалось');
+      return;
+    }
+    renderSelected(d.items || []);
+    var n = 0;
+    for (var i = 0; i < (d.items || []).length; i++) { if (d.items[i].enabled) { n++; } }
+    st.textContent = 'включено трендов: ' + n + ' (' + site + (group ? ' / ' + group : '') + ')';
+  }).catch(function (e) { st.textContent = 'ошибка: ' + e; });
+}
+
+function enableAllSelected() {
+  var st = document.getElementById('scopeState');
+  st.textContent = 'включаю…';
+  api('action=selected-enable-all').then(function (d) {
+    if (!d.ok) { st.textContent = 'ошибка: ' + (d.error || 'не удалось'); return; }
+    renderSelected(d.items || []);
+    st.textContent = 'включено трендов: ' + (d.items || []).length;
+  }).catch(function (e) { st.textContent = 'ошибка: ' + e; });
+}
+
 function loadCatalog() {
   api('action=catalog').then(function (d) {
     if (d && d.ok && !d.empty) {
       renderCatalog(d);
     } else {
+      catalogData = null;
       document.getElementById('catalogState').textContent = 'дерево ещё не собрано';
       var add = document.getElementById('btnCatalogAdd');
       if (add) { add.disabled = true; }
+      fillScopeSites();
     }
   }).catch(function () {});
 }
@@ -625,6 +718,8 @@ function scanCatalog() {
 }
 
 function renderCatalog(d) {
+  catalogData = d;
+  fillScopeSites();
   var st = document.getElementById('catalogState');
   var pre = document.getElementById('catalogView');
   var add = document.getElementById('btnCatalogAdd');

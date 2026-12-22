@@ -22,6 +22,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Список выбранных трендов. Хранится в файле рядом с результатами замеров
@@ -166,6 +167,30 @@ final class SelectedStore {
                         x.kind = "Analog";
                     }
                 }
+            }
+            save(dir, list);
+            return list;
+        }
+    }
+
+    /** Включает только перечисленные id, остальные выключает. */
+    static List<Entry> enableOnly(File dir, Set<String> enabledIds) {
+        synchronized (LOCK) {
+            List<Entry> list = load(dir);
+            for (Entry x : list) {
+                x.enabled = enabledIds.contains(x.id);
+            }
+            save(dir, list);
+            return list;
+        }
+    }
+
+    /** Включает все выбранные тренды. */
+    static List<Entry> enableAll(File dir) {
+        synchronized (LOCK) {
+            List<Entry> list = load(dir);
+            for (Entry x : list) {
+                x.enabled = true;
             }
             save(dir, list);
             return list;
