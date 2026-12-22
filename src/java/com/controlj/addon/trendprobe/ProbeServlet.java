@@ -43,6 +43,17 @@ public class ProbeServlet extends HttpServlet {
 
     private static final long serialVersionUID = 1L;
 
+    static {
+        // Драйвер лежит в WEB-INF/lib аддона. Явная загрузка гарантирует регистрацию
+        // в DriverManager до первого getConnection (автоподхват в контейнере не всегда
+        // успевает: при миграции до запуска ArchiveJob получали «No suitable driver»).
+        try {
+            Class.forName("org.postgresql.Driver");
+        } catch (Throwable e) {
+            System.err.println("[TrendExport] не удалось загрузить драйвер PostgreSQL: " + e);
+        }
+    }
+
     @Override
     protected void doGet(HttpServletRequest req, HttpServletResponse resp)
             throws ServletException, IOException {
