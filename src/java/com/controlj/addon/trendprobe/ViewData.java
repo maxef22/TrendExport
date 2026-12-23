@@ -159,6 +159,12 @@ final class ViewData {
         int[] bucketFlags = new int[n];
         int[] hourCounts = new int[n];
         Double[] endValues = new Double[n];
+        int[] anomalyTotals = new int[n];
+        List<List<Anom>> anomalies = new ArrayList<List<Anom>>(n);
+        for (int i = 0; i < n; i++) {
+            anomalies.add(new ArrayList<Anom>());
+        }
+        final int maxAnomalies = 8;
 
         long startMs = buckets.get(0)[0];
         long endExclusive = buckets.get(n - 1)[1];
@@ -170,7 +176,7 @@ final class ViewData {
         int summarySpikes = 0;
         int summaryPending = 0;
 
-        String q = "SELECT hour, value, flags FROM trend_archive.sample_hour "
+        String q = "SELECT hour, value, raw_value, flags FROM trend_archive.sample_hour "
                 + "WHERE trend_id = ? AND hour >= ? AND hour < ? ORDER BY hour";
         try (PreparedStatement ps = pg.prepareStatement(q)) {
             ps.setLong(1, trendId);
@@ -180,13 +186,14 @@ final class ViewData {
                 boolean prevSet = false;
                 long prevHour = 0;
                 Double prevValue = null;
-                int prevFlags = 0;
                 int bi = 0;
                 while (rs.next()) {
                     long h = rs.getTimestamp(1).getTime();
                     double dv = rs.getDouble(2);
                     Double v = rs.wasNull() ? null : Double.valueOf(dv);
-                    int fl = rs.getInt(3);
+                    double dr = rs.getDouble(3);
+                    Double raw = rs.wasNull() ? null : Double.valueOf(dr);
+                    int fl = rs.getInt(4);
 
                     if (h >= startMs) {
                         while (bi + 1 < n && h >= buckets.get(bi)[1]) {
@@ -200,10 +207,15 @@ final class ViewData {
                             if ((fl & 8) != 0) summaryPending++;
                             hourCounts[bi]++;
                             bucketFlags[bi] |= fl;
+                            if (fl != 0) {
+                                anomalyTotals[bi]++;
+                                if (anomalies.get(bi).size() < maxAnomalies) {
+                                    anomalies.get(bi).add(new Anom(h, v, raw, fl));
+                                }
+                            }
                             if (prevSet && h - prevHour == HOUR_MS && v != null && prevValue != null) {
                                 sums[bi] += v.doubleValue() - prevValue.doubleValue();
                                 hasDelta[bi] = true;
-                                bucketFlags[bi] |= prevFlags;
                             }
                             if (v != null) {
                                 endValues[bi] = v;
@@ -213,7 +225,6 @@ final class ViewData {
                     prevSet = v != null;
                     prevHour = h;
                     prevValue = v;
-                    prevFlags = fl;
                 }
             }
         }
@@ -231,6 +242,8 @@ final class ViewData {
         sb.append(",\"tz\":").append(Json.q(zone.getId()));
         sb.append(",\"from\":").append(buckets.get(0)[0]);
         sb.append(",\"to\":").append(endExclusive);
+        sb.append(",\"dataFrom\":").append(minMs);
+        sb.append(",\"dataTo\":").append(maxMs);
         sb.append(",\"hours\":").append(summaryHours);
         sb.append(",\"gaps\":").append(summaryGaps);
         sb.append(",\"dips\":").append(summaryDips);
@@ -255,10 +268,47 @@ final class ViewData {
             }
             sb.append(",\"f\":").append(bucketFlags[i]);
             sb.append(",\"n\":").append(hourCounts[i]);
+            if (!anomalies.get(i).isEmpty()) {
+                sb.append(",\"a\":[");
+                List<Anom> list = anomalies.get(i);
+                for (int j = 0; j < list.size(); j++) {
+                    if (j > 0) {
+                        sb.append(',');
+                    }
+                    Anom a = list.get(j);
+                    sb.append("{\"t\":").append(a.hour).append(",\"f\":").append(a.flags);
+                    if (a.raw != null) {
+                        sb.append(",\"r\":").append(a.raw.doubleValue());
+                    } else {
+                        sb.append(",\"r\":null");
+                    }
+                    if (a.value != null) {
+                        sb.append(",\"v\":").append(a.value.doubleValue());
+                    } else {
+                        sb.append(",\"v\":null");
+                    }
+                    sb.append('}');
+                }
+                sb.append("],\"an\":").append(anomalyTotals[i]);
+            }
             sb.append('}');
         }
         sb.append("]}");
         return sb.toString();
+    }
+
+    private static final class Anom {
+        final long hour;
+        final Double value;
+        final Double raw;
+        final int flags;
+
+        Anom(long hour, Double value, Double raw, int flags) {
+            this.hour = hour;
+            this.value = value;
+            this.raw = raw;
+            this.flags = flags;
+        }
     }
 
     private static ZonedDateTime align(ZonedDateTime t, String bucket) {

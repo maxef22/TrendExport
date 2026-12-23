@@ -65,7 +65,7 @@
   a { color: var(--accent); }
   .chart-wrap { position: relative; margin-top: 10px; }
   .chart-wrap svg { width: 100%; height: auto; display: block; background: #1b1b1b; border: 1px solid #3a3a3a; border-radius: 4px; }
-  .chart-tip { position: absolute; pointer-events: none; background: #202020; border: 1px solid #555; border-radius: 4px; padding: 6px 9px; font-size: 11px; color: #ddd; white-space: pre-line; z-index: 20; box-shadow: 0 2px 10px #0008; }
+  .chart-tip { position: absolute; pointer-events: none; background: #202020; border: 1px solid #555; border-radius: 4px; padding: 6px 9px; font-size: 11px; color: #ddd; white-space: pre-line; z-index: 20; box-shadow: 0 2px 10px #0008; max-width: 430px; }
   .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 11px; color: #aaa; margin-bottom: 4px; }
   .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
   #viewTrend { min-width: 380px; max-width: 100%; }
@@ -343,13 +343,13 @@
     </div>
     <div class="fld">
       <label>тренд</label>
-      <select id="viewTrend" onchange="loadViewSeries()"></select>
+      <select id="viewTrend" onchange="viewTrendChanged()"></select>
     </div>
   </div>
   <div class="row" style="margin-top:8px; align-items:flex-end">
     <div class="fld">
       <label>период</label>
-      <select id="viewPeriod" onchange="loadViewSeries()">
+      <select id="viewPeriod" onchange="viewPeriodChanged()">
         <option value="3">3 суток</option>
         <option value="7">7 суток</option>
         <option value="14">14 суток</option>
@@ -369,6 +369,10 @@
         <option value="month">месяц</option>
       </select>
     </div>
+    <button class="secondary" id="btnViewPrev" onclick="panView(-1)" title="назад (←)">←</button>
+    <button class="secondary" id="btnViewNext" onclick="panView(1)" title="вперёд (→)">→</button>
+    <button class="secondary" onclick="viewPeriodChanged()">Сейчас</button>
+    <span id="viewRange" class="hint"></span>
     <button class="secondary" onclick="loadViewTrends()">Обновить</button>
     <span id="viewMsg" class="hint"></span>
   </div>
@@ -432,6 +436,17 @@ window.addEventListener('DOMContentLoaded', function init() {
     loadCatalog();
   } else if (VIEW === 'view') {
     loadViewTrends();
+    window.addEventListener('keydown', function (ev) {
+      var tag = (ev.target && ev.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') { return; }
+      if (ev.key === 'ArrowLeft' || ev.key === 'Left') {
+        panView(-1);
+        ev.preventDefault();
+      } else if (ev.key === 'ArrowRight' || ev.key === 'Right') {
+        panView(1);
+        ev.preventDefault();
+      }
+    });
   } else {
     loadPg();
   }
@@ -834,6 +849,10 @@ var viewTrends = [];
 var viewSitesData = [];
 var viewSeriesSeq = 0;
 var viewSeriesData = null;
+var viewWindowFrom = null;
+var viewWindowTo = null;
+var viewDataFrom = null;
+var viewDataTo = null;
 
 function loadViewTrends() {
   var msg = document.getElementById('viewMsg');
@@ -940,10 +959,81 @@ function fillViewTrends() {
   tl.innerHTML = opts.join('');
   if (tl.options.length) {
     tl.selectedIndex = 0;
-    loadViewSeries();
-  } else {
-    loadViewSeries();
   }
+  viewResetWindow();
+  loadViewSeries();
+}
+
+function viewResetWindow() {
+  var period = parseInt(document.getElementById('viewPeriod').value, 10);
+  if (!(period > 0)) {
+    viewWindowFrom = null;
+    viewWindowTo = null;
+  } else {
+    viewWindowTo = Date.now();
+    viewWindowFrom = viewWindowTo - period * 86400000;
+  }
+}
+
+function viewPeriodChanged() {
+  viewResetWindow();
+  loadViewSeries();
+}
+
+function viewTrendChanged() {
+  viewResetWindow();
+  loadViewSeries();
+}
+
+function updateViewPanButtons() {
+  var prev = document.getElementById('btnViewPrev');
+  var next = document.getElementById('btnViewNext');
+  var period = parseInt(document.getElementById('viewPeriod').value, 10);
+  var hasData = viewWindowFrom != null && period > 0
+      && viewDataFrom != null && viewDataTo != null;
+  if (prev) { prev.disabled = !hasData || viewWindowFrom <= viewDataFrom; }
+  if (next) { next.disabled = !hasData || viewWindowTo >= viewDataTo; }
+  var rng = document.getElementById('viewRange');
+  if (rng) {
+    var tz = (viewSeriesData && viewSeriesData.tz) || 'Europe/Moscow';
+    if (viewWindowFrom == null) {
+      rng.textContent = viewDataFrom != null
+          ? 'весь архив: ' + viewFmt(viewDataFrom, 'day', tz) + ' – ' + viewFmt(viewDataTo, 'day', tz)
+          : '';
+    } else {
+      rng.textContent = viewFmt(viewWindowFrom, 'day', tz) + ' – ' + viewFmt(viewWindowTo, 'day', tz);
+    }
+  }
+}
+
+function panView(dir) {
+  var period = parseInt(document.getElementById('viewPeriod').value, 10);
+  if (!(period > 0) || viewWindowFrom == null) { return; }
+  var span = viewWindowTo - viewWindowFrom;
+  if (!(span > 0)) { span = period * 86400000; }
+  var from = viewWindowFrom;
+  var to = viewWindowTo;
+  if (dir < 0) {
+    to = from;
+    from = to - span;
+  } else {
+    from = to;
+    to = from + span;
+  }
+  if (viewDataFrom != null && viewDataTo != null) {
+    if (dir < 0 && from < viewDataFrom) {
+      from = viewDataFrom;
+      to = from + span;
+    }
+    if (dir > 0 && to > viewDataTo) {
+      to = viewDataTo;
+      from = to - span;
+    }
+  }
+  if (from === viewWindowFrom && to === viewWindowTo) { return; }
+  viewWindowFrom = from;
+  viewWindowTo = to;
+  loadViewSeries();
 }
 
 function loadViewSeries() {
@@ -960,11 +1050,22 @@ function loadViewSeries() {
   }
   var period = document.getElementById('viewPeriod').value;
   var bucket = document.getElementById('viewBucket').value;
+  if (period !== '0' && viewWindowFrom == null) {
+    viewResetWindow();
+  }
+  viewDataFrom = null;
+  viewDataTo = null;
+  updateViewPanButtons();
   var seq = ++viewSeriesSeq;
   msg.textContent = 'загружаю график…';
-  api('action=view-series&id=' + encodeURIComponent(id)
-      + '&days=' + encodeURIComponent(period)
-      + '&bucket=' + encodeURIComponent(bucket)).then(function (d) {
+  var query = 'action=view-series&id=' + encodeURIComponent(id)
+      + '&bucket=' + encodeURIComponent(bucket);
+  if (period === '0' || viewWindowFrom == null) {
+    query += '&days=0';
+  } else {
+    query += '&from=' + viewWindowFrom + '&to=' + viewWindowTo;
+  }
+  api(query).then(function (d) {
     if (seq !== viewSeriesSeq) { return; }
     msg.textContent = '';
     if (!d.ok) {
@@ -1050,6 +1151,9 @@ function viewRangeText(p, bucket, tz) {
 
 function renderViewChart(d) {
   viewSeriesData = d;
+  viewDataFrom = d.dataFrom != null ? d.dataFrom : null;
+  viewDataTo = d.dataTo != null ? d.dataTo : null;
+  updateViewPanButtons();
   var wrap = document.getElementById('viewChartWrap');
   var empty = document.getElementById('viewEmpty');
   var info = document.getElementById('viewInfo');
@@ -1153,6 +1257,28 @@ function renderViewChart(d) {
     if (q.cv != null) { lines.push('показание: ' + viewNum(q.cv)); }
     if (q.n) { lines.push('часов в шаге: ' + q.n); }
     lines.push('флаги: ' + viewFlagText(q.f));
+    var anoms = q.a || [];
+    if (anoms.length && bucket !== 'hour') {
+      lines.push('часы с флагами:');
+    }
+    for (var ai = 0; ai < anoms.length; ai++) {
+      var a = anoms[ai];
+      if (bucket === 'hour') {
+        if (a.r != null) {
+          lines.push('сырое значение: ' + viewNum(a.r));
+        } else if (a.v != null) {
+          lines.push('исправленное: ' + viewNum(a.v));
+        }
+      } else {
+        var extra = '';
+        if (a.r != null) { extra += ' · сырое ' + viewNum(a.r); }
+        if (a.v != null) { extra += ' · испр. ' + viewNum(a.v); }
+        lines.push(viewFmt(a.t, 'hour', d.tz) + ' · ' + viewFlagText(a.f) + extra);
+      }
+    }
+    if (q.an && q.an > anoms.length) {
+      lines.push('… ещё ' + (q.an - anoms.length) + ' аномалий в шаге');
+    }
     tip.textContent = lines.join('\n');
     tip.style.display = 'block';
     var wr = wrap.getBoundingClientRect();

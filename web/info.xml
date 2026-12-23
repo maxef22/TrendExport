@@ -2,7 +2,7 @@
 <extension version='1'>
   <name>TrendExport</name>
   <description>Exports WebCTRL trends to CSV and to a PostgreSQL archive.</description>
-  <version>0.14.0</version>
+  <version>0.14.1</version>
   <vendor>MAX</vendor>
   <eula use-system-addon-eula='true' />
   <license-requirements />
