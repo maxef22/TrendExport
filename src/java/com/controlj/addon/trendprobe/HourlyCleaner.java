@@ -21,9 +21,13 @@ import java.util.TreeMap;
  *   0 — факт, 1 — заполненный пробел, 2 — исправлен провал, 4 — исправлен выброс.
  *
  * Выбросы ищутся по приростам: медиана положительных часовых приростов x SPIKE_FACTOR.
- * Первое значение — только база (счётчик мог быть прочитан не с нуля), поэтому оно
- * не проверяется на выброс. Провал — любое уменьшение относительно последнего
+ * Первое положительное значение — только база (счётчик мог быть прочитан не с нуля),
+ * поэтому оно не проверяется на выброс. Провал — любое уменьшение относительно последнего
  * принятого значения (сброс счётчика пока не обрабатывается).
+ *
+ * Нулевые и отрицательные сырые значения не считаются показанием счётчика. До первого
+ * положительного значения они отбрасываются, после — исправляются как провал. Нулевое
+ * потребление (значение часа равно предыдущему) ошибкой не считается.
  */
 final class HourlyCleaner {
 
@@ -82,11 +86,23 @@ final class HourlyCleaner {
         double threshold = spikeThreshold(raw);
         int n = raw.size();
         int[] flags = new int[n];
-        flags[0] = 0;
-        double lastValid = raw.get(0).value;
-        long lastValidHour = raw.get(0).hour;
-        for (int i = 1; i < n; i++) {
+        boolean hasValid = false;
+        double lastValid = 0.0;
+        long lastValidHour = 0L;
+        for (int i = 0; i < n; i++) {
             Raw r = raw.get(i);
+            if (!(r.value > 0.0)) {
+                // Ноль/отрицательное/NaN — не показание нарастающего итога.
+                flags[i] = hasValid ? F_DIP : F_GAP;
+                continue;
+            }
+            if (!hasValid) {
+                flags[i] = 0;
+                lastValid = r.value;
+                lastValidHour = r.hour;
+                hasValid = true;
+                continue;
+            }
             if (r.value < lastValid) {
                 flags[i] = F_DIP;
                 continue;
@@ -112,7 +128,16 @@ final class HourlyCleaner {
             }
         }
 
+        // Ведущие нулевые часы — недействительные показания; ряд начинаем с первого
+        // валидного (положительного) значения. Если валидных значений нет вообще,
+        // цикл ниже не создаст строк, и старый ряд тренда будет удалён.
         long start = raw.get(0).hour;
+        for (int i = 0; i < n; i++) {
+            if (flags[i] == 0) {
+                start = raw.get(i).hour;
+                break;
+            }
+        }
         long end = raw.get(n - 1).hour;
 
         // Считаем итоговые строки в список, затем заменяем ими ряд тренда целиком.
@@ -240,17 +265,22 @@ final class HourlyCleaner {
         return out;
     }
 
-    /** Медиана положительных приростов на час, умноженная на SPIKE_FACTOR. */
+    /** Медиана положительных приростов на час по валидным (положительным) значениям. */
     private static double spikeThreshold(List<Raw> raw) {
         List<Double> rates = new ArrayList<Double>();
-        for (int i = 1; i < raw.size(); i++) {
-            Raw a = raw.get(i - 1);
-            Raw b = raw.get(i);
-            double dt = (b.hour - a.hour) / (double) HOUR_MS;
-            double dv = b.value - a.value;
-            if (dt > 0 && dv > 0) {
-                rates.add(dv / dt);
+        Raw prev = null;
+        for (Raw r : raw) {
+            if (!(r.value > 0.0)) {
+                continue;
             }
+            if (prev != null) {
+                double dt = (r.hour - prev.hour) / (double) HOUR_MS;
+                double dv = r.value - prev.value;
+                if (dt > 0 && dv > 0) {
+                    rates.add(dv / dt);
+                }
+            }
+            prev = r;
         }
         if (rates.isEmpty()) {
             return 0.0;

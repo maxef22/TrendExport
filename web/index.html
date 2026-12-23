@@ -236,6 +236,7 @@
     <button id="btnArchive" onclick="archiveStart()">Собрать сейчас</button>
     <button class="danger" onclick="archiveStop()">Стоп</button>
     <button class="secondary" id="btnMigrate" onclick="archiveMigrate()">Старые данные → почасовые</button>
+    <button class="secondary" id="btnReclean" onclick="archiveReclean()" title="Пересчитать по сохранённым raw_value, без чтения WebCTRL">Пересчитать почасовые</button>
     <span class="hint">Читает включённые тренды окнами и пишет почасовой ряд в <code>trend_archive.sample_hour</code> (только аналоговые, нарастающий итог). Повторный запуск догружает только новое.</span>
   </div>
   <div id="migrateState" class="hint"></div>
@@ -1530,6 +1531,33 @@ function archiveMigrate() {
     }
     st.textContent = 'миграция завершена: трендов ' + d.trends + ', часов ' + d.hourlyRows
         + ', сырых строк ' + d.rawRows + (d.dropped ? '; таблица sample удалена' : '; таблица sample оставлена')
+        + (d.warning ? ' — ' + d.warning : '');
+  }).catch(function (e) {
+    if (btn) { btn.disabled = false; }
+    st.textContent = 'ошибка: ' + e;
+  });
+}
+
+function archiveReclean() {
+  var st = document.getElementById('migrateState');
+  var btn = document.getElementById('btnReclean');
+  if (!confirm('Пересчитать все завершённые почасовые ряды по сохранённым raw_value? WebCTRL не читается.')) {
+    return;
+  }
+  st.textContent = 'пересчитываю…';
+  if (btn) { btn.disabled = true; }
+  api('action=archive-reclean').then(function (d) {
+    if (btn) { btn.disabled = false; }
+    if (!d.ok) {
+      st.textContent = 'ошибка: ' + (d.error || 'не удалось');
+      return;
+    }
+    if (d.message) {
+      st.textContent = d.message;
+      return;
+    }
+    st.textContent = 'пересчитано трендов ' + d.trends + ', часов ' + d.hours
+        + (d.pendingTrends ? '; пропущено pending-трендов: ' + d.pendingTrends : '')
         + (d.warning ? ' — ' + d.warning : '');
   }).catch(function (e) {
     if (btn) { btn.disabled = false; }

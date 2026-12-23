@@ -135,6 +135,9 @@ public class ProbeServlet extends HttpServlet {
                 case "archive-migrate":
                     archiveMigrate(resp);
                     break;
+                case "archive-reclean":
+                    archiveReclean(resp);
+                    break;
                 case "export-csv":
                     exportCsv(req, resp);
                     break;
@@ -845,6 +848,29 @@ public class ProbeServlet extends HttpServlet {
             ArchiveSchema.ensure(pg);
             pg.commit();
             writeJson(resp, ArchiveMigrate.migrate(pg));
+        } catch (Exception e) {
+            writeJson(resp, "{\"ok\":false,\"error\":" + Json.q(String.valueOf(e)) + "}");
+        }
+    }
+
+    /** Пересчитать уже собранные почасовые ряды по сохранённым raw_value. */
+    private void archiveReclean(HttpServletResponse resp) throws IOException {
+        ArchiveJob job = ArchiveJob.current();
+        if (job != null && job.isRunning()) {
+            writeJson(resp, "{\"ok\":false,\"error\":\"идёт сбор архива — дождитесь остановки\"}");
+            return;
+        }
+        ProbeJob probe = ProbeJob.current();
+        if (probe != null && probe.isRunning()) {
+            writeJson(resp, "{\"ok\":false,\"error\":\"идёт замер — дождитесь остановки\"}");
+            return;
+        }
+        PgConfig.Config c = PgConfig.load(outputDir());
+        try (Connection pg = DriverManager.getConnection(c.url, c.user, c.password)) {
+            pg.setAutoCommit(false);
+            ArchiveSchema.ensure(pg);
+            pg.commit();
+            writeJson(resp, ArchiveReclean.reclean(pg));
         } catch (Exception e) {
             writeJson(resp, "{\"ok\":false,\"error\":" + Json.q(String.valueOf(e)) + "}");
         }
